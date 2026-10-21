@@ -36,7 +36,6 @@ ON_TOP = {
 }
 
 from .gameready import LOD_LEVELS
-from .mesh import transform_vertices
 
 
 # Light from the front, above and to the right (pyqtgraph space, Z up,
@@ -280,6 +279,5 @@ class View3D(QWidget):
 
     def show_axis(self, row):
         """Draw the part's axis, moved along with the part's edits."""
-        result, spec = self.model.results[row], self.model.specs[row]
-        centers = transform_vertices(result.centers, spec.translate, spec.rotate, spec.scale, pivot=result.pivot())
+        centers = self.model.place(self.model.results[row].centers, row)
         self.axis_line.setData(pos=to_display(centers, self.origin))

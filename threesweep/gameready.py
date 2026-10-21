@@ -17,7 +17,6 @@ import trimesh
 from scipy.spatial.transform import Rotation
 
 from .geometry import normalize
-from .mesh import transform_vertices
 
 
 @dataclass(frozen=True)
@@ -128,16 +127,17 @@ def _frame_from(axis, hint):
     return np.stack([x, y, np.cross(x, y)], axis=1)
 
 
-def part_colliders(result, part_name, translate=(0, 0, 0), rotate=(0, 0, 0), scale=(1, 1, 1), level=COLLIDER_LEVEL):
+def part_colliders(result, part_name, place=None, level=COLLIDER_LEVEL):
     """Convex pieces covering one part, one per straight-enough stretch of its axis.
 
-    Built from the part as edited in 3D, so moved/scaled parts keep matching colliders.
+    `place` is the same vertex function the part's mesh uses (3D edits),
+    so moved or scaled parts keep matching colliders.
     """
     shape = lod_shape(result.profile, level.segments)
     idx = simplify_slices(result, level.tolerance)
     rings = result.rings(shape, idx)
-    pivot = result.pivot()
-    rings = transform_vertices(rings.reshape(-1, 3), translate, rotate, scale, pivot=pivot).reshape(rings.shape)
+    if place is not None:
+        rings = place(rings.reshape(-1, 3)).reshape(rings.shape)
     centers = rings.mean(axis=1)
 
     out = []

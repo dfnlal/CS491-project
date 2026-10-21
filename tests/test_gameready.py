@@ -9,7 +9,7 @@ from threesweep import synthetic
 from threesweep.edges import EdgeMap
 from threesweep.export import export_frame, export_model
 from threesweep.gameready import LOD_LEVELS, lod_args, part_colliders, simplify_slices
-from threesweep.mesh import primitive_mesh, signed_volume
+from threesweep.mesh import primitive_mesh, signed_volume, transform_vertices
 from threesweep.model import Model, PartSpec
 from threesweep.sweep import SweepOptions, build_primitive
 
@@ -84,7 +84,8 @@ def test_bent_pipe_gets_several_convex_pieces():
 def test_colliders_follow_3d_edits():
     _, _, _, res = build(synthetic.cylinder, radius_mode="constant")
     plain = part_colliders(res, "can")[0]
-    moved = part_colliders(res, "can", translate=(50, 0, 0), scale=(2, 2, 2))[0]
+    place = lambda v: transform_vertices(v, (50, 0, 0), (0, 0, 0), (2, 2, 2), pivot=res.pivot())
+    moved = part_colliders(res, "can", place=place)[0]
     assert moved.center[0] == pytest.approx(plain.center[0] + 50, abs=1e-6)
     assert moved.radius == pytest.approx(2 * plain.radius, rel=1e-6)
 

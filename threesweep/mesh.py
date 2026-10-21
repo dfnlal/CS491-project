@@ -88,10 +88,12 @@ def transform_vertices(vertices, translate=(0, 0, 0), rotate=(0, 0, 0), scale=(1
     return local @ euler_matrix(*rotate).T + pivot + np.asarray(translate, dtype=float)
 
 
-def part_mesh(result, name, image_size, translate=(0, 0, 0), rotate=(0, 0, 0), scale=(1, 1, 1), shape=None, slices=None):
+def part_mesh(result, name, image_size, place=None, shape=None, slices=None):
     """Mesh of one part. The texture comes from where the part sits in the
-    photo, so it stays attached when the part is later moved or scaled."""
+    photo, so it stays attached when `place` (a function on vertex arrays,
+    e.g. the user's 3D edits) moves the part afterwards."""
     v, f = primitive_mesh(result, shape, slices)
     uv = photo_uv(v, image_size)
-    v = transform_vertices(v, translate, rotate, scale, pivot=result.pivot())
+    if place is not None:
+        v = place(v)
     return PartMesh(name=name, kind=result.kind, vertices=v, faces=f, uv=uv)

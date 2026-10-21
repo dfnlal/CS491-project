@@ -43,6 +43,13 @@ Araç çubuğundan **Cylinder** (silindir) ya da **Cuboid** (kutu) seç, sonra:
    kenarlara yapışıyor (önizleme beyaz, bulunan kenar noktaları pembe).
    Bırakınca parça eklenir.
 
+Parçalar birbirine otomatik bağlanır. Yeni bir parçanın ucu daha önce çizilmiş bir parçaya
+değiyorsa, derinliği o parçanın eksenine oturacak şekilde ayarlanır. Örneğin kulp kupanın
+gövdesine oturur. Kulp gibi parçaları çizerken profile **gövdeyle birleştiği yerden** başla.
+
+Model ayrıca otomatik olarak dik duracak şekilde döndürülür. Fotoğraf genelde biraz yukarıdan
+çekildiği için, bu yapılmazsa kupa geriye yatık çıkardı.
+
 `Esc` çizimi iptal eder, `Ctrl+Z` son parçayı siler. Fare tekerleği yakınlaştırır,
 sağ ya da orta tuşla sürükleyince görüntü kayar.
 
@@ -52,6 +59,7 @@ Araç çubuğundaki seçenekler (makaledeki kısıtlar):
 |---|---|
 | Straight axis | Ekseni başlangıçtan bitişe düz çizgi yapar |
 | Size along axis: Constant / Linear | Kesitin boyutunu sabit ya da doğrusal değişen tutar. Kenarlar zayıfsa çok işe yarar |
+| Flat curves | Eğri silindirleri (ör. kupa kulpu) fotoğraf düzlemine paralel kabul eder. Makalenin varsayımı, varsayılan olarak açık |
 | Flip depth | Parça kameraya doğru değil de ters yöne eğik çıktıysa diğer çözümü seçer |
 | Show edges / Edge sensitivity | Bulunan kenarları gösterir, hassasiyeti ayarlar |
 
@@ -119,11 +127,11 @@ Bu sürüm uçtan uca çalışan bir başlangıç. Makaleye göre bilerek basitl
   eklenecekse `geometry.project` ve `sweep.py`'deki derinlik adımı değişmeli.
 - **Kenar bulma Canny ile.** Makale gPb konturlarını kullanıyor. Daha iyi bir kenar
   haritası `EdgeMap.__init__` değiştirilerek eklenebilir.
-- **Eğri eksenlerde eğim sabit.** Eksenin görüntü düzleminden çıkış açısı parça boyunca
-  sabit tutuluyor. Düz eksenlerde bu kesin doğru. Makale de eğri eksenlerin büyük ölçüde
-  görüntü düzlemine paralel olduğunu varsayıyor.
-- **Parçalar arası kısıtlar yok.** Paralellik, eş doğrusallık, eş düzlemlilik optimizasyonu
-  (Bölüm 5) henüz yazılmadı. Parçalar şimdilik birbirinden bağımsız konumlanıyor.
+- **Eğri eksenler bir düzlemde.** Makaledeki gibi eksen bir düzlemde kabul ediliyor. Eğri
+  silindirlerde bu düzlem varsayılan olarak fotoğrafa paralel ("Flat curves").
+- **Parçalar arası kısıtlar basit.** Makaledeki paralellik, eş doğrusallık, eş düzlemlilik
+  optimizasyonu (Bölüm 5) yok. Yerine iki basit kural var: birbirine değen parçalar derinlikte
+  birleştiriliyor, model ana parçasına göre dik duracak şekilde döndürülüyor.
 - **Post-snapping yok.** Makalede her parçadan sonra küçük bir hizalama araması yapılıyor (±%10).
 - **Kopyala-yapıştır, küre primitifi, arka plan doldurma (inpainting) yok.**
 - **Arka yüz dokusu:** ortografik izdüşüm sayesinde arka yüz ön yüzün aynası oluyor, makaledeki

@@ -19,6 +19,7 @@ def main():
         ("cone", synthetic.cone),
         ("bent_pipe", synthetic.bent_pipe),
         ("box", synthetic.box),
+        ("mug", synthetic.mug),
     ):
         img = maker()[0]
         ok, buf = cv2.imencode(".png", img)

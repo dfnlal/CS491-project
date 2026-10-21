@@ -381,6 +381,14 @@ class MainWindow(QMainWindow):
         self.radius_box.addItems(["Free", "Constant", "Linear"])
         tb.addWidget(self.radius_box)
 
+        self.flat_box = QCheckBox("Flat curves")
+        self.flat_box.setChecked(True)
+        self.flat_box.setToolTip(
+            "Curved cylinders (e.g. a mug handle) lie parallel to the photo.\n"
+            "Turn off when a curved part really bends toward or away from the camera."
+        )
+        tb.addWidget(self.flat_box)
+
         self.flip_box = QCheckBox("Flip depth")
         self.flip_box.setToolTip("Use when the part comes out tilted the wrong way (toward the camera instead of away).")
         tb.addWidget(self.flip_box)
@@ -413,6 +421,7 @@ class MainWindow(QMainWindow):
             "straight_axis": self.straight_box.isChecked(),
             "radius_mode": ("free", "constant", "linear")[self.radius_box.currentIndex()],
             "flip_depth": self.flip_box.isChecked(),
+            "flat_curves": self.flat_box.isChecked(),
         }
 
     def show_hint(self, text):

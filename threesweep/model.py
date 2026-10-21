@@ -13,7 +13,8 @@ import numpy as np
 
 from .edges import EdgeMap, load_image
 from .gameready import LOD_LEVELS, lod_args, part_colliders
-from .mesh import part_mesh
+from .geometry import normalize, rotation_between
+from .mesh import part_mesh, transform_vertices
 from .sweep import SweepOptions, build_primitive
 
 
@@ -27,6 +28,7 @@ class PartSpec:
     straight_axis: bool = False
     radius_mode: str = "free"
     flip_depth: bool = False
+    flat_curves: bool = True
     # 3D edits made after modeling, applied around the part's own center
     translate: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
     rotate: list = field(default_factory=lambda: [0.0, 0.0, 0.0])  # degrees
@@ -40,6 +42,7 @@ class PartSpec:
             straight_axis=self.straight_axis,
             radius_mode=self.radius_mode,
             flip_depth=self.flip_depth,
+            flat_curves=self.flat_curves,
         )
 
     def to_dict(self):
@@ -82,6 +85,7 @@ class Model:
 
     def add_part(self, spec):
         result = self.build(spec)
+        attach_depth(result, self.results)
         self.specs.append(spec)
         self.results.append(result)
         return result
@@ -98,20 +102,36 @@ class Model:
         keep_specs, keep_results = [], []
         for spec in self.specs:
             try:
-                keep_results.append(self.build(spec))
-                keep_specs.append(spec)
+                result = self.build(spec)
             except ValueError:
-                pass
+                continue
+            attach_depth(result, keep_results)
+            keep_specs.append(spec)
+            keep_results.append(result)
         self.specs, self.results = keep_specs, keep_results
 
     def part_name(self, i):
         return f"part_{i}_{'cylinder' if self.results[i].kind == 'circle' else 'cuboid'}"
 
+    def level_rotation(self):
+        """Rotation that stands the object upright (see `upright_rotation`)."""
+        return upright_rotation(self.results)
+
+    def place(self, points, i):
+        """Points of part i (camera space) -> model space: stood upright, then
+        the part's own 3D edits applied around its center."""
+        return self._place(points, i, self.level_rotation())
+
     def part_mesh(self, i, lod=0):
         """Mesh of part i at detail level lod (0 = full, see gameready.LOD_LEVELS)."""
-        s, r = self.specs[i], self.results[i]
+        r = self.results[i]
         extra = lod_args(r, LOD_LEVELS[lod]) if lod else {}
-        return part_mesh(r, self.part_name(i), self.image_size, s.translate, s.rotate, s.scale, **extra)
+        rot = self.level_rotation()
+        return part_mesh(r, self.part_name(i), self.image_size, place=lambda v: self._place(v, i, rot), **extra)
+
+    def _place(self, points, i, rot):
+        s, r = self.specs[i], self.results[i]
+        return transform_vertices(points @ rot.T, s.translate, s.rotate, s.scale, pivot=rot @ r.pivot())
 
     def part_meshes(self, lod=0):
         return [self.part_mesh(i, lod) for i in range(len(self.results))]
@@ -120,9 +140,10 @@ class Model:
         return sum(len(m.faces) for m in self.part_meshes(lod))
 
     def colliders(self):
+        rot = self.level_rotation()
         out = []
-        for i, (s, r) in enumerate(zip(self.specs, self.results)):
-            out += part_colliders(r, self.part_name(i), s.translate, s.rotate, s.scale)
+        for i, r in enumerate(self.results):
+            out += part_colliders(r, self.part_name(i), place=lambda v, i=i: self._place(v, i, rot))
         return out
 
     def save(self, path):
@@ -149,6 +170,79 @@ class Model:
         self.load_image(image, data.get("sensitivity", 1.0))
         self.specs = [PartSpec(**p) for p in data["parts"]]
         self.rebuild()
+
+
+def attach_depth(result, others):
+    """Move a new part in depth so the ends that touch earlier parts sit on
+    their axes, e.g. a mug handle on the mug's body.
+
+    A small stand-in for the paper's inter-part optimization (section 5):
+    with a single photo, each part's depth is otherwise only known up to an
+    offset, so touching parts would float in front of or behind each other.
+    """
+    if not others:
+        return
+    targets = {}  # end index -> depth it should have
+    own_r = result.radii()
+    for end in (0, len(result.centers) - 1):
+        p = result.centers[end, :2]
+        best = None
+        for other in others:
+            d = np.linalg.norm(other.centers[:, :2] - p, axis=1)
+            k = int(np.argmin(d))
+            if d[k] <= 1.1 * other.radii()[k] + 2.0 * own_r[end] + 5.0 and (best is None or d[k] < best[0]):
+                best = (d[k], other.centers[k, 2])
+        if best is not None:
+            targets[end] = best[1]
+    if not targets:
+        return
+
+    c = result.centers
+    first, last = 0, len(c) - 1
+    span = c[last, :2] - c[first, :2]
+    if len(targets) == 2 and span @ span > 1.0:
+        # Both ends touch: tilt the part's plane (depth linear in image
+        # position) so each end lands on its own spot.
+        a = targets[first] - c[first, 2]
+        g = ((targets[last] - c[last, 2]) - a) * span / (span @ span)
+        c[:, 2] += a + (c[:, :2] - c[first, :2]) @ g
+        _refit_frames(result)
+    else:
+        result.centers[:, 2] += float(np.mean([z - c[e, 2] for e, z in targets.items()]))
+
+
+def _refit_frames(result):
+    """Slice orientations that follow the (changed) 3D axis again."""
+    axes = normalize(np.gradient(result.centers, axis=0))
+    u = result.us[0] - (result.us[0] @ axes[0]) * axes[0]
+    us = [normalize(u)]
+    for i in range(1, len(axes)):
+        u = rotation_between(axes[i - 1], axes[i]) @ us[-1]
+        us.append(normalize(u - (u @ axes[i]) * axes[i]))
+    result.axes, result.us = axes, np.array(us)
+
+
+def upright_rotation(results, max_lean_deg=30.0):
+    """Rotation about the X axis that makes the main part's axis vertical.
+
+    The photo is usually taken from a bit above, so an upright cup shows
+    its top as an ellipse; read literally, that makes the cup lean back.
+    When the biggest part runs roughly up-down in the photo, the whole
+    model is turned so that part stands straight (like correcting the
+    camera's elevation). Otherwise nothing changes.
+    """
+    if not results:
+        return np.eye(3)
+    main = max(results, key=lambda r: r.length() * float(np.median(r.radii())))
+    a = main.centers[-1] - main.centers[0]
+    if np.linalg.norm(a) < 1e-9:
+        return np.eye(3)
+    a = a if a[1] < 0 else -a  # point it down
+    a = a / np.linalg.norm(a)
+    if abs(a[0]) > np.sin(np.radians(max_lean_deg)):
+        return np.eye(3)
+    yz = np.array([0.0, a[1], a[2]])
+    return rotation_between(yz, [0.0, -1.0, 0.0])
 
 
 def ring_outline_points(result, every=4):
