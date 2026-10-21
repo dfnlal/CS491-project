@@ -12,6 +12,8 @@ import numpy as np
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QVector3D
 from PyQt6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
     QDoubleSpinBox,
     QGridLayout,
     QGroupBox,
@@ -24,8 +26,17 @@ from PyQt6.QtWidgets import (
 )
 
 import pyqtgraph.opengl as gl
+from OpenGL import GL
 
-from .mesh import primitive_mesh, transform_vertices
+# Draw over the model in its own color (no depth test, normal blending).
+ON_TOP = {
+    GL.GL_DEPTH_TEST: False,
+    GL.GL_BLEND: True,
+    "glBlendFunc": (GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA),
+}
+
+from .gameready import LOD_LEVELS
+from .mesh import transform_vertices
 
 
 # Light from the front, above and to the right (pyqtgraph space, Z up,
@@ -61,6 +72,8 @@ class View3D(QWidget):
         self.model = model
         self.export_callback = export_callback
         self.items = []
+        self.collider_items = []
+        self.lod = 0
         self.origin = np.zeros(3)
         self.extent = 100.0
         self.image_rgb = None
@@ -112,10 +125,24 @@ class View3D(QWidget):
         home = QPushButton("Reset camera")
         home.clicked.connect(self.reset_camera)
 
+        game_box = QGroupBox("Game-ready")
+        game = QVBoxLayout(game_box)
+        self.lod_box = QComboBox()
+        self.lod_box.currentIndexChanged.connect(self.set_lod)
+        game.addWidget(QLabel("Detail level (LOD)"))
+        game.addWidget(self.lod_box)
+        self.collider_box = QCheckBox("Show colliders")
+        self.collider_box.toggled.connect(lambda _: self.draw_colliders())
+        game.addWidget(self.collider_box)
+        self.collider_label = QLabel()
+        self.collider_label.setStyleSheet("color: #888;")
+        game.addWidget(self.collider_label)
+
         side = QVBoxLayout()
         side.addWidget(QLabel("Parts"))
         side.addWidget(self.part_list, 1)
         side.addWidget(edit_box)
+        side.addWidget(game_box)
         side.addWidget(home)
         side.addWidget(export)
         side.addWidget(hint)
@@ -135,10 +162,12 @@ class View3D(QWidget):
         self.items = []
         if self.model.image is None or not self.model.results:
             self.part_list.clear()
+            self.draw_colliders()
             return
         self.image_rgb = self.model.image[..., ::-1]
-        meshes = self.model.part_meshes()
-        allv = np.concatenate([m.vertices for m in meshes])
+        self.update_lod_labels()
+        allv = np.concatenate([m.vertices for m in self.model.part_meshes(0)])
+        meshes = self.model.part_meshes(self.lod)
         lo, hi = allv.min(axis=0), allv.max(axis=0)
         self.origin = np.array([(lo[0] + hi[0]) / 2, lo[1], (lo[2] + hi[2]) / 2])
         self.extent = float((hi - lo).max())
@@ -158,7 +187,7 @@ class View3D(QWidget):
             self.view.addItem(item)
             self.items.append(item)
         # the selected part's axis, drawn on top
-        self.axis_line = gl.GLLinePlotItem(color=(1.0, 0.85, 0.2, 1.0), width=3, antialias=True, glOptions="additive")
+        self.axis_line = gl.GLLinePlotItem(color=(1.0, 0.85, 0.2, 1.0), width=3, antialias=True, glOptions=ON_TOP)
         self.view.addItem(self.axis_line)
         self.items.append(self.axis_line)
 
@@ -169,8 +198,46 @@ class View3D(QWidget):
         self.part_list.blockSignals(False)
         self.part_list.setCurrentRow(min(max(row, 0), len(meshes) - 1))
         self.select_part(self.part_list.currentRow())
+        self.draw_colliders()
         if reset_camera:
             self.reset_camera()
+
+    def update_lod_labels(self):
+        self.lod_box.blockSignals(True)
+        self.lod_box.clear()
+        for i, level in enumerate(LOD_LEVELS):
+            self.lod_box.addItem(f"{level.label} - {self.model.triangle_count(i):,} triangles")
+        self.lod_box.setCurrentIndex(self.lod)
+        self.lod_box.blockSignals(False)
+
+    def set_lod(self, index):
+        if index >= 0 and index != self.lod:
+            self.lod = index
+            self.refresh()
+
+    def draw_colliders(self):
+        for item in self.collider_items:
+            self.view.removeItem(item)
+        self.collider_items = []
+        if not self.collider_box.isChecked() or not self.model.results:
+            self.collider_label.setText("")
+            return
+        colliders = self.model.colliders()
+        kinds = [c.kind for c in colliders]
+        self.collider_label.setText(
+            f"{len(colliders)} colliders: {kinds.count('box')} box, {kinds.count('cylinder')} cylinder"
+        )
+        for c in colliders:
+            item = gl.GLMeshItem(
+                vertexes=to_display(c.vertices, self.origin),
+                faces=c.faces,
+                drawFaces=False,
+                drawEdges=True,
+                edgeColor=(0.3, 1.0, 0.45, 1.0),
+                glOptions=ON_TOP,
+            )
+            self.view.addItem(item)
+            self.collider_items.append(item)
 
     def reset_camera(self):
         # azimuth -90 puts the camera where the photo was taken from
@@ -203,16 +270,16 @@ class View3D(QWidget):
             self.update_part(row)
 
     def update_part(self, row):
-        mesh = self.model.part_mesh(row)
+        mesh = self.model.part_mesh(row, self.lod)
         verts = to_display(mesh.vertices, self.origin)
         self.items[row].setMeshData(
             vertexes=verts, faces=mesh.faces, vertexColors=photo_colors(mesh, self.image_rgb, verts)
         )
         self.show_axis(row)
+        self.draw_colliders()
 
     def show_axis(self, row):
         """Draw the part's axis, moved along with the part's edits."""
         result, spec = self.model.results[row], self.model.specs[row]
-        pivot = primitive_mesh(result)[0].mean(axis=0)  # same pivot as the part's mesh
-        centers = transform_vertices(result.centers, spec.translate, spec.rotate, spec.scale, pivot=pivot)
+        centers = transform_vertices(result.centers, spec.translate, spec.rotate, spec.scale, pivot=result.pivot())
         self.axis_line.setData(pos=to_display(centers, self.origin))

@@ -23,7 +23,10 @@ from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
+    QFormLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
@@ -32,7 +35,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .export import export_model, save_scene
+from .export import export_frame, export_model, save_scene
+from .gameready import LOD_LEVELS
 from .geometry import project
 from .model import Model, PartSpec, ring_outline_points
 from .primitives import ellipse_outline
@@ -283,6 +287,39 @@ class Canvas(QWidget):
             painter.drawPolyline(polygon(self.axis))
 
 
+class ExportDialog(QDialog):
+    """Detail level and collider choices before saving."""
+
+    def __init__(self, parent, model):
+        super().__init__(parent)
+        self.setWindowTitle("Export model")
+        layout = QFormLayout(self)
+        self.detail = QComboBox()
+        for i, level in enumerate(LOD_LEVELS):
+            self.detail.addItem(f"{level.label} ({level.name}) - {model.triangle_count(i):,} triangles")
+        self.detail.addItem("All levels, one file each (_LOD0, _LOD1, _LOD2)")
+        layout.addRow("Detail:", self.detail)
+        self.colliders = QCheckBox("Add physics colliders")
+        self.colliders.setChecked(True)
+        layout.addRow(self.colliders)
+        note = QLabel(
+            "Godot builds the collision shapes automatically on import.\n"
+            "For other engines, exact boxes and cylinders are saved to *_colliders.json\n"
+            "(.obj files get only the json)."
+        )
+        note.setStyleSheet("color: #888;")
+        layout.addRow(note)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+    def values(self):
+        i = self.detail.currentIndex()
+        levels = list(range(len(LOD_LEVELS))) if i == len(LOD_LEVELS) else [i]
+        return levels, self.colliders.isChecked()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, image_path=None):
         super().__init__()
@@ -501,18 +538,30 @@ class MainWindow(QMainWindow):
         if not self.model.results:
             QMessageBox.information(self, "3-Sweep", "Model at least one part first.")
             return
+        dialog = ExportDialog(self, self.model)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        levels, with_colliders = dialog.values()
         default = str(Path(self.model.image_path).with_suffix(".glb"))
         path, _ = QFileDialog.getSaveFileName(
             self, "Export model", default, "glTF binary (*.glb);;Wavefront OBJ (*.obj)"
         )
         if not path:
             return
+        path = Path(path)
+        colliders = self.model.colliders() if with_colliders else None
+        frame = export_frame(self.model.part_meshes(0))  # same placement for every LOD file
+        written = []
         try:
-            saved = export_model(path, self.model.part_meshes(), self.model.image)
+            for lod in levels:
+                target = path if len(levels) == 1 else path.with_name(f"{path.stem}_{LOD_LEVELS[lod].name}{path.suffix}")
+                written += export_model(target, self.model.part_meshes(lod), self.model.image, colliders, frame)
         except (OSError, ValueError) as err:
             QMessageBox.warning(self, "3-Sweep", f"Export failed: {err}")
             return
-        self.statusBar().showMessage(f"Exported {saved}", 5000)
+        QMessageBox.information(
+            self, "3-Sweep", "Exported:\n" + "\n".join(str(p) for p in written)
+        )
 
     def closeEvent(self, event):
         for proc in self.viewer_procs:

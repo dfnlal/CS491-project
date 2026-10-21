@@ -62,12 +62,35 @@ taşıyabilir, döndürebilir ya da ölçekleyebilirsin. Diğer parçalar deği�
 masa tablasını büyütünce bacaklar olduğu gibi kalır. Seçili parçanın ekseni sarı çizilir.
 Doku, parçanın fotoğraftaki yerinden alındığı için düzenlemeden sonra da parçanın üstünde kalır.
 
+### Oyuna hazır çıktı: LOD ve collider
+
+Her parçanın bir silindir ya da kutu olduğu bilindiği için iki şey neredeyse bedavaya geliyor.
+Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
+
+- **LOD (detay seviyeleri):** Kesitteki nokta sayısı azaltılıyor ve sadece şekli korumak için
+  gereken dilimler tutuluyor (Douglas–Peucker). Düz ve kalınlığı sabit bir parça için iki uç
+  yeterli. Örnek silindir: High 4.320, Medium 64, Low 32 üçgen.
+- **Collider:** Her parça, ekseninin yeterince düz olan her bölümü için bir dışbükey (convex)
+  parçayla kaplanıyor. Kıvrık boru 4 parça, kutu ve düz silindir 1 parça oluyor. Ayrıca her
+  collider için tam ölçüler (kutu ya da silindir, merkez, dönüş, boyut) çıkarılıyor. 3D'de
+  yapılan düzenlemeler collider'lara da uygulanıyor.
+
+3D görünümde **Detail level** ile seviyeler arasında geçip üçgen sayılarını görebilir,
+**Show colliders** ile collider'ları yeşil olarak gösterebilirsin.
+
 ### Kaydetme ve dışa aktarma
 
 - **File > Save project** (`.json`): çizgileri ve düzenlemeleri saklar, sonra açıp devam edebilirsin.
 - **Export** (`.glb` ya da `.obj`): Godot, Unity ve Blender için. Her parça dosyada ayrı bir
   nesne olarak kalır. Model Y yukarı olacak şekilde, 1×1×1 kutuya sığacak boyutta ve
   zemine (Y = 0) oturmuş olarak kaydedilir. Fotoğraf doku olarak eklenir.
+  - Detay seviyesi seçilebilir. "All levels" seçilirse `_LOD0`, `_LOD1`, `_LOD2` diye üç dosya yazılır.
+  - **Add physics colliders** açıksa:
+    - `.glb` dosyasına `-convcolonly` ile biten collider nesneleri eklenir. **Godot** bunları
+      içe aktarırken otomatik olarak çarpışma şekline çevirir. Blender'da ekstra nesne olarak
+      görünürler, gizlenebilirler.
+    - `<ad>_colliders.json` dosyasına tam kutu/silindir ölçüleri yazılır. Unity gibi motorlarda
+      collider'ları bir script ile eklemek için.
 
 ## Kod yapısı
 
@@ -78,6 +101,7 @@ Doku, parçanın fotoğraftaki yerinden alındığı için düzenlemeden sonra d
 | `threesweep/primitives.py` | İlk iki çizgiden 3D daire ya da dikdörtgen profil | Bölüm 4 "Profile", Ek A |
 | `threesweep/sweep.py` | Profili eksen boyunca taşıma ve kenarlara yapıştırma, boyut kısıtları | Bölüm 4 "Sweeping" |
 | `threesweep/mesh.py` | Parçalardan kapalı mesh, fotoğraftan doku koordinatları, parça düzenleme | Bölüm 6 (doku) |
+| `threesweep/gameready.py` | LOD seviyeleri ve fizik collider'ları | Bizim eklememiz |
 | `threesweep/model.py` | Fotoğraf + parçalar, proje dosyası | – |
 | `threesweep/export.py` | GLB / OBJ dışa aktarma | – |
 | `threesweep/app.py` | Çizim arayüzü (PyQt6) | – |
@@ -117,5 +141,5 @@ bilgisayarlarda **View > Show 3D in Polyscope** ile o görüntüleyici de açıl
 1. Gerçek fotoğraflarla deneme (sade arka plan, net kenarlar), çıkan sorunları not etme
 2. Perspektif kamera ve bakış açısı ayarı
 3. Parçalar arası kısıt optimizasyonu (Bölüm 5): masa bacaklarının paralel olması gibi
-4. Yeni özellikler: SAM ile nesne seçimi, monodepth ile derinlik önerisi, oyuna hazır çıktı
-   (parçaları birleştirme, LOD, collider)
+4. Yeni özellikler: SAM ile nesne seçimi, monodepth ile derinlik önerisi, parçaları tek
+   kapalı mesh'te birleştirme, Godot/Blender eklentisi

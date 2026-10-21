@@ -16,13 +16,14 @@ class PartMesh:
     uv: np.ndarray  # (V, 2) texture coordinates into the photo
 
 
-def primitive_mesh(result):
+def primitive_mesh(result, shape=None, slices=None):
     """Closed mesh of one part: the side surface plus a cap at each end.
 
     Cuboid sides and all caps get their own vertices so they shade flat;
-    cylinder sides share vertices so they shade smooth.
+    cylinder sides share vertices so they shade smooth. `shape` and
+    `slices` give lower-detail versions (see gameready.py).
     """
-    rings = result.rings()  # (N, K, 3)
+    rings = result.rings(shape, slices)  # (N, K, 3)
     n, k = rings.shape[:2]
     verts, faces = [], []
 
@@ -87,10 +88,10 @@ def transform_vertices(vertices, translate=(0, 0, 0), rotate=(0, 0, 0), scale=(1
     return local @ euler_matrix(*rotate).T + pivot + np.asarray(translate, dtype=float)
 
 
-def part_mesh(result, name, image_size, translate=(0, 0, 0), rotate=(0, 0, 0), scale=(1, 1, 1)):
+def part_mesh(result, name, image_size, translate=(0, 0, 0), rotate=(0, 0, 0), scale=(1, 1, 1), shape=None, slices=None):
     """Mesh of one part. The texture comes from where the part sits in the
     photo, so it stays attached when the part is later moved or scaled."""
-    v, f = primitive_mesh(result)
+    v, f = primitive_mesh(result, shape, slices)
     uv = photo_uv(v, image_size)
-    v = transform_vertices(v, translate, rotate, scale)
+    v = transform_vertices(v, translate, rotate, scale, pivot=result.pivot())
     return PartMesh(name=name, kind=result.kind, vertices=v, faces=f, uv=uv)

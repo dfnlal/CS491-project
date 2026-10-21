@@ -53,15 +53,25 @@ class SweepResult:
     def kind(self):
         return self.profile.kind
 
-    def rings(self):
-        """(N, K, 3) outline of every slice in world space."""
-        shape = self.profile.shape
-        vs = np.cross(self.axes, self.us)
+    def rings(self, shape=None, idx=None):
+        """(N, K, 3) outline of every slice in world space.
+
+        shape: a different outline to use (e.g. a circle with fewer points);
+        idx: only these slices.
+        """
+        shape = self.profile.shape if shape is None else shape
+        idx = slice(None) if idx is None else np.asarray(idx)
+        centers, us, axes, scales = self.centers[idx], self.us[idx], self.axes[idx], self.scales[idx]
+        vs = np.cross(axes, us)
         return (
-            self.centers[:, None, :]
-            + self.scales[:, None, None]
-            * (shape[None, :, 0:1] * self.us[:, None, :] + shape[None, :, 1:2] * vs[:, None, :])
+            centers[:, None, :]
+            + scales[:, None, None]
+            * (shape[None, :, 0:1] * us[:, None, :] + shape[None, :, 1:2] * vs[:, None, :])
         )
+
+    def pivot(self):
+        """Point that 3D edits (rotate, scale) turn around: the axis' middle."""
+        return self.centers.mean(axis=0)
 
     def radii(self):
         """Approximate half-width of each slice (circle: the radius)."""

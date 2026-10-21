@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from .edges import EdgeMap, load_image
+from .gameready import LOD_LEVELS, lod_args, part_colliders
 from .mesh import part_mesh
 from .sweep import SweepOptions, build_primitive
 
@@ -106,12 +107,23 @@ class Model:
     def part_name(self, i):
         return f"part_{i}_{'cylinder' if self.results[i].kind == 'circle' else 'cuboid'}"
 
-    def part_mesh(self, i):
-        s = self.specs[i]
-        return part_mesh(self.results[i], self.part_name(i), self.image_size, s.translate, s.rotate, s.scale)
+    def part_mesh(self, i, lod=0):
+        """Mesh of part i at detail level lod (0 = full, see gameready.LOD_LEVELS)."""
+        s, r = self.specs[i], self.results[i]
+        extra = lod_args(r, LOD_LEVELS[lod]) if lod else {}
+        return part_mesh(r, self.part_name(i), self.image_size, s.translate, s.rotate, s.scale, **extra)
 
-    def part_meshes(self):
-        return [self.part_mesh(i) for i in range(len(self.results))]
+    def part_meshes(self, lod=0):
+        return [self.part_mesh(i, lod) for i in range(len(self.results))]
+
+    def triangle_count(self, lod=0):
+        return sum(len(m.faces) for m in self.part_meshes(lod))
+
+    def colliders(self):
+        out = []
+        for i, (s, r) in enumerate(zip(self.specs, self.results)):
+            out += part_colliders(r, self.part_name(i), s.translate, s.rotate, s.scale)
+        return out
 
     def save(self, path):
         path = Path(path)

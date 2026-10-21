@@ -6,8 +6,16 @@ on its own (e.g. scale a table top without touching the legs).
 Exported models are Y-up, +Z toward the front (glTF convention), scaled
 so the whole object fits in a 1 x 1 x 1 box, centered on X/Z and resting
 on Y = 0.
+
+Colliders (optional) are written two ways:
+- inside the .glb as convex meshes named "<part>_colN-convcolonly";
+  Godot turns these into static collision shapes on import, other tools
+  show them as extra objects you can hide or delete;
+- as "<name>_colliders.json": exact boxes and cylinders (center, rotation,
+  size) for engines like Unity, where you add the colliders from a script.
 """
 
+import json
 from pathlib import Path
 
 import cv2
@@ -15,19 +23,24 @@ import numpy as np
 
 from .mesh import PartMesh
 
+GODOT_CONVEX_COLLIDER_SUFFIX = "-convcolonly"
 
-def to_export_space(parts):
-    """Copies of the parts moved and scaled into export units."""
-    if not parts:
-        return []
+
+def export_frame(parts):
+    """(offset, scale) that moves the parts into export units."""
     allv = np.concatenate([p.vertices for p in parts])
     lo, hi = allv.min(axis=0), allv.max(axis=0)
     scale = 1.0 / max(float((hi - lo).max()), 1e-9)
     offset = np.array([(lo[0] + hi[0]) / 2, lo[1], (lo[2] + hi[2]) / 2])
-    return [
-        PartMesh(p.name, p.kind, (p.vertices - offset) * scale, p.faces, p.uv)
-        for p in parts
-    ]
+    return offset, scale
+
+
+def to_export_space(parts, frame=None):
+    """Copies of the parts moved and scaled into export units."""
+    if not parts:
+        return []
+    offset, scale = frame or export_frame(parts)
+    return [PartMesh(p.name, p.kind, (p.vertices - offset) * scale, p.faces, p.uv) for p in parts]
 
 
 def _write_png(path, image_bgr):
@@ -37,10 +50,10 @@ def _write_png(path, image_bgr):
     buf.tofile(str(path))
 
 
-def export_obj(path, parts, image_bgr=None):
+def export_obj(path, parts, image_bgr=None, frame=None):
     """Wavefront OBJ with one object per part, plus .mtl and texture png."""
     path = Path(path)
-    parts = to_export_space(parts)
+    parts = to_export_space(parts, frame)
     lines = []
     if image_bgr is not None:
         tex_name = path.stem + "_texture.png"
@@ -65,38 +78,58 @@ def export_obj(path, parts, image_bgr=None):
     return path
 
 
-def export_glb(path, parts, image_bgr=None):
+def export_glb(path, parts, image_bgr=None, colliders=None, frame=None):
     """Binary glTF (.glb), the easiest format for Godot, Unity and Blender."""
     import trimesh
     from PIL import Image
 
     path = Path(path)
-    parts = to_export_space(parts)
+    frame = frame or export_frame(parts)
+    parts = to_export_space(parts, frame)
     texture = None
     if image_bgr is not None:
         texture = Image.fromarray(cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB))
     scene = trimesh.Scene()
     for p in parts:
+        visual = None
         if texture is not None:
             material = trimesh.visual.material.PBRMaterial(
                 baseColorTexture=texture, metallicFactor=0.0, roughnessFactor=1.0
             )
             visual = trimesh.visual.TextureVisuals(uv=p.uv, material=material)
-        else:
-            visual = None
         mesh = trimesh.Trimesh(p.vertices, p.faces, visual=visual, process=False)
         scene.add_geometry(mesh, node_name=p.name, geom_name=p.name)
+    for c in colliders or []:
+        c = c.transformed(*frame)
+        name = c.name + GODOT_CONVEX_COLLIDER_SUFFIX
+        scene.add_geometry(trimesh.Trimesh(c.vertices, c.faces, process=False), node_name=name, geom_name=name)
     path.write_bytes(scene.export(file_type="glb"))
     return path
 
 
-def export_model(path, parts, image_bgr=None):
-    suffix = Path(path).suffix.lower()
+def write_colliders_json(path, colliders, frame):
+    data = {
+        "units": "same as the exported model (Y up, fits in a 1 x 1 x 1 box)",
+        "colliders": [c.transformed(*frame).to_dict() for c in colliders],
+    }
+    Path(path).write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return Path(path)
+
+
+def export_model(path, parts, image_bgr=None, colliders=None, frame=None):
+    """Write a .glb or .obj (plus colliders json if given). Returns the written paths."""
+    path = Path(path)
+    suffix = path.suffix.lower()
+    frame = frame or export_frame(parts)
     if suffix == ".obj":
-        return export_obj(path, parts, image_bgr)
-    if suffix in (".glb", ".gltf"):
-        return export_glb(Path(path).with_suffix(".glb"), parts, image_bgr)
-    raise ValueError(f"Unsupported format: {suffix} (use .glb or .obj)")
+        written = [export_obj(path, parts, image_bgr, frame)]
+    elif suffix in (".glb", ".gltf"):
+        written = [export_glb(path.with_suffix(".glb"), parts, image_bgr, colliders, frame)]
+    else:
+        raise ValueError(f"Unsupported format: {suffix} (use .glb or .obj)")
+    if colliders:
+        written.append(write_colliders_json(path.with_name(path.stem + "_colliders.json"), colliders, frame))
+    return written
 
 
 def save_scene(path, parts, image_bgr=None):
