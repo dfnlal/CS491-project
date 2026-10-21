@@ -17,6 +17,7 @@ import trimesh
 from scipy.spatial.transform import Rotation
 
 from .geometry import normalize
+from .mesh import hollow_layout, inset_shape
 
 
 @dataclass(frozen=True)
@@ -127,45 +128,71 @@ def _frame_from(axis, hint):
     return np.stack([x, y, np.cross(x, y)], axis=1)
 
 
-def part_colliders(result, part_name, place=None, level=COLLIDER_LEVEL):
+def _box(name, part, pts, x_dir, y_dir):
+    """Box collider around pts, with axes along x_dir and y_dir (made perpendicular)."""
+    hull = trimesh.convex.convex_hull(pts)
+    center = pts.mean(axis=0)
+    x = normalize(x_dir)
+    y = normalize(y_dir - (y_dir @ x) * x)
+    rot = np.stack([x, y, np.cross(x, y)], axis=1)
+    half = np.abs((pts - center) @ rot).max(axis=0)
+    return Collider(name, part, "box", center, rot, half, 0.0, 0.0, hull.vertices, hull.faces)
+
+
+def _slab(name, part, kind, rings):
+    """One collider around consecutive rings: a box (cuboid) or a cylinder."""
+    pts = rings.reshape(-1, 3)
+    centers = rings.mean(axis=1)
+    axis_vec = centers[-1] - centers[0]
+    if kind == "rect":
+        a = rings[0]
+        return _box(name, part, pts, a[1] - a[0], a[3] - a[0])
+    hull = trimesh.convex.convex_hull(pts)
+    center = pts.mean(axis=0)
+    rot = _frame_from(axis_vec, rings[0][0] - centers[0])
+    d = pts - center
+    along = d @ rot[:, 1]
+    radial = np.linalg.norm(d - along[:, None] * rot[:, 1], axis=1)
+    height = max(float(np.linalg.norm(axis_vec)), float(np.ptp(along)))
+    return Collider(name, part, "cylinder", center, rot, np.zeros(3), float(radial.max()), height,
+                    hull.vertices, hull.faces)
+
+
+def part_colliders(result, part_name, place=None, level=COLLIDER_LEVEL, hollow=None):
     """Convex pieces covering one part, one per straight-enough stretch of its axis.
+
+    Hollow parts (hollow = (wall, open_end)) get a floor piece and, along
+    the inside, one thin wall piece per side of the profile, so things can
+    go inside them in a game.
 
     `place` is the same vertex function the part's mesh uses (3D edits),
     so moved or scaled parts keep matching colliders.
     """
     shape = lod_shape(result.profile, level.segments)
     idx = simplify_slices(result, level.tolerance)
+    layout = hollow_layout(result, idx, *hollow) if hollow else None
+    if layout is not None:
+        idx, floor = layout
     rings = result.rings(shape, idx)
-    if place is not None:
-        rings = place(rings.reshape(-1, 3)).reshape(rings.shape)
-    centers = rings.mean(axis=1)
 
-    out = []
-    for s in range(len(idx) - 1):
-        a, b = rings[s], rings[s + 1]
-        pts = np.concatenate([a, b])
-        hull = trimesh.convex.convex_hull(pts)
-        axis_vec = centers[s + 1] - centers[s]
-        length = float(np.linalg.norm(axis_vec))
-        center = pts.mean(axis=0)
-        name = f"{part_name}_col{s}"
-        if result.kind == "rect":
-            # box axes: the two base edges (made exactly perpendicular) and the axis
-            e_a, e_b = a[1] - a[0], a[3] - a[0]
-            x = normalize(e_a)
-            yv = normalize(e_b - (e_b @ x) * x)
-            z = np.cross(x, yv)
-            rot = np.stack([x, yv, z], axis=1)
-            local = (pts - center) @ rot
-            half = np.abs(local).max(axis=0)
-            out.append(Collider(name, part_name, "box", center, rot, half, 0.0, 0.0, hull.vertices, hull.faces))
-        else:
-            rot = _frame_from(axis_vec, a[0] - centers[s])
-            d = pts - center
-            along = d @ rot[:, 1]
-            radial = np.linalg.norm(d - along[:, None] * rot[:, 1], axis=1)
-            out.append(Collider(
-                name, part_name, "cylinder", center, rot, np.zeros(3),
-                float(radial.max()), max(length, float(np.ptp(along))), hull.vertices, hull.faces,
-            ))
+    def placed(r):
+        return r if place is None else place(r.reshape(-1, 3)).reshape(r.shape)
+
+    rings = placed(rings)
+    if layout is None:
+        return [
+            _slab(f"{part_name}_col{s}", part_name, result.kind, rings[s : s + 2])
+            for s in range(len(idx) - 1)
+        ]
+
+    inner = placed(result.rings(inset_shape(shape, result.kind, hollow[0]), idx[: floor + 1]))
+    out = [_slab(f"{part_name}_col0", part_name, result.kind, rings[floor:])]  # the floor
+    k = len(shape)
+    for s in range(floor):
+        axis_vec = rings[s + 1].mean(axis=0) - rings[s].mean(axis=0)
+        for j in range(k):
+            jn = (j + 1) % k
+            pts = np.array([rings[s][j], rings[s][jn], rings[s + 1][j], rings[s + 1][jn],
+                            inner[s][j], inner[s][jn], inner[s + 1][j], inner[s + 1][jn]])
+            out.append(_box(f"{part_name}_col{len(out)}", part_name, pts, rings[s][jn] - rings[s][j], axis_vec))
     return out

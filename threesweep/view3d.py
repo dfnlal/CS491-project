@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QListWidget,
     QPushButton,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -112,6 +113,24 @@ class View3D(QWidget):
         reset = QPushButton("Reset part")
         reset.clicked.connect(self.reset_part)
         grid.addWidget(reset, 4, 0, 1, 4)
+
+        # hollow: open one end and leave walls and a floor of chosen thickness
+        self.hollow_box = QCheckBox("Hollow (e.g. inside of a cup)")
+        self.hollow_box.toggled.connect(self.set_hollow)
+        grid.addWidget(self.hollow_box, 5, 0, 1, 4)
+        self.wall_label = QLabel()
+        grid.addWidget(self.wall_label, 6, 0, 1, 2)
+        self.wall_slider = QSlider(Qt.Orientation.Horizontal)
+        self.wall_slider.setRange(3, 80)
+        self.wall_slider.setToolTip("Wall and floor thickness, as a percentage of the part's radius")
+        self.wall_slider.valueChanged.connect(self.set_wall)
+        grid.addWidget(self.wall_slider, 6, 2, 1, 2)
+        grid.addWidget(QLabel("Open end"), 7, 0, 1, 2)
+        self.open_box = QComboBox()
+        self.open_box.addItems(["Profile end", "Other end"])
+        self.open_box.setToolTip("Profile end: the end where you drew the first two strokes.")
+        self.open_box.currentIndexChanged.connect(self.set_open_end)
+        grid.addWidget(self.open_box, 7, 2, 1, 2)
 
         hint = QLabel(
             "Each part is edited on its own: for example, make a table top\n"
@@ -253,6 +272,45 @@ class View3D(QWidget):
             spin.blockSignals(True)
             spin.setValue(getattr(spec, key)[col])
             spin.blockSignals(False)
+        for widget, value in (
+            (self.hollow_box, spec.hollow),
+            (self.wall_slider, round(spec.wall * 100)),
+            (self.open_box, 0 if spec.open_end == "start" else 1),
+        ):
+            widget.blockSignals(True)
+            if widget is self.hollow_box:
+                widget.setChecked(value)
+            elif widget is self.wall_slider:
+                widget.setValue(value)
+            else:
+                widget.setCurrentIndex(value)
+            widget.blockSignals(False)
+        self.update_hollow_widgets(spec)
+
+    def update_hollow_widgets(self, spec):
+        self.wall_label.setText(f"Wall thickness: {round(spec.wall * 100)}%")
+        self.wall_slider.setEnabled(spec.hollow)
+        self.open_box.setEnabled(spec.hollow)
+
+    def _edit_spec(self, **changes):
+        row = self.part_list.currentRow()
+        if not (0 <= row < len(self.model.specs)):
+            return
+        spec = self.model.specs[row]
+        for key, value in changes.items():
+            setattr(spec, key, value)
+        self.update_hollow_widgets(spec)
+        self.update_part(row)
+        self.update_lod_labels()
+
+    def set_hollow(self, on):
+        self._edit_spec(hollow=bool(on))
+
+    def set_wall(self, percent):
+        self._edit_spec(wall=percent / 100.0)
+
+    def set_open_end(self, index):
+        self._edit_spec(open_end="start" if index == 0 else "end")
 
     def edit(self, key, col, value):
         row = self.part_list.currentRow()

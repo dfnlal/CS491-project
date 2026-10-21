@@ -16,46 +16,122 @@ class PartMesh:
     uv: np.ndarray  # (V, 2) texture coordinates into the photo
 
 
-def primitive_mesh(result, shape=None, slices=None):
-    """Closed mesh of one part: the side surface plus a cap at each end.
+MAX_WALL = 0.9  # wall thickness as a fraction of the profile's half-size
 
-    Cuboid sides and all caps get their own vertices so they shade flat;
-    cylinder sides share vertices so they shade smooth. `shape` and
-    `slices` give lower-detail versions (see gameready.py).
-    """
-    rings = result.rings(shape, slices)  # (N, K, 3)
+
+def _side(rings, sharp, flip=False):
+    """Surface through consecutive rings (N, K, 3).
+
+    Cuboid sides get their own vertices so they shade flat; cylinder sides
+    share vertices so they shade smooth."""
     n, k = rings.shape[:2]
-    verts, faces = [], []
-
-    def add(v, f):
-        base = sum(len(x) for x in verts)
-        verts.append(np.asarray(v, dtype=float))
-        faces.append(np.asarray(f, dtype=np.int64) + base)
-
-    if result.kind == "rect":
+    if sharp:
+        verts, faces = [], []
+        i = np.arange(n - 1)
         for j in range(k):
-            strip = np.concatenate([rings[:, j], rings[:, (j + 1) % k]])  # 2N vertices
-            i = np.arange(n - 1)
             a, b, c, d = i, n + i, n + i + 1, i + 1
-            add(strip, np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)]))
+            faces.append(np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)]) + 2 * n * j)
+            verts.append(np.concatenate([rings[:, j], rings[:, (j + 1) % k]]))
+        v, f = np.concatenate(verts), np.concatenate(faces)
     else:
         i = np.arange(n - 1)[:, None]
         j = np.arange(k)[None, :]
         a, b = i * k + j, i * k + (j + 1) % k
         c, d = (i + 1) * k + (j + 1) % k, (i + 1) * k + j
         f = np.concatenate([np.stack([a, b, c], -1).reshape(-1, 3), np.stack([a, c, d], -1).reshape(-1, 3)])
-        add(rings.reshape(-1, 3), f)
+        v = rings.reshape(-1, 3)
+    return v, (f[:, ::-1] if flip else f)
 
+
+def _cap(ring, flip=False):
+    """Flat cap over one ring. Unflipped, it faces the way the rings advance."""
+    k = len(ring)
     j = np.arange(k)
-    for end, outward in ((0, False), (n - 1, True)):
-        ring = rings[end]
-        v = np.concatenate([ring, ring.mean(axis=0, keepdims=True)])
-        if outward:
-            f = np.stack([j, (j + 1) % k, np.full(k, k)], 1)
-        else:
-            f = np.stack([(j + 1) % k, j, np.full(k, k)], 1)
-        add(v, f)
+    f = np.stack([j, (j + 1) % k, np.full(k, k)], 1)
+    return np.concatenate([ring, ring.mean(axis=0, keepdims=True)]), (f[:, ::-1] if flip else f)
 
+
+def _rim(outer, inner):
+    """Flat ring between an outer and an inner outline, facing back
+    against the way the rings advance (like a flipped cap)."""
+    k = len(outer)
+    j = np.arange(k)
+    jn = (j + 1) % k
+    f = np.concatenate([np.stack([jn, j, k + j], 1), np.stack([jn, k + j, k + jn], 1)])
+    return np.concatenate([outer, inner]), f
+
+
+def inset_shape(shape, kind, wall):
+    """Profile outline moved inward by `wall` x its half-size (its radius for a circle)."""
+    wall = float(np.clip(wall, 0.01, MAX_WALL))
+    if kind == "rect":
+        half = np.abs(shape).max(axis=0)
+        t = wall * half.min()
+        return shape - np.sign(shape) * t
+    return shape * (1.0 - wall)
+
+
+def hollow_layout(result, slices, wall, open_end):
+    """Slice order and floor position for a hollow part.
+
+    Returns (idx, floor) where idx runs from the open end to the closed end
+    and idx[floor] is the slice where the inside stops. The floor is as
+    thick as the wall. Returns None when the part is too short for that.
+    """
+    n = len(result.centers)
+    idx = np.arange(n) if slices is None else np.asarray(slices)
+    order = 1 if open_end == "start" else -1
+    full = np.arange(n)[::order]  # open end -> closed end, all slices
+    shape = result.profile.shape
+    half = np.abs(shape).max(axis=0).min() if result.kind == "rect" else np.linalg.norm(shape, axis=1).max()
+    closed = full[-1]
+    thickness = float(np.clip(wall, 0.01, MAX_WALL)) * half * result.scales[closed]
+    acc = 0.0
+    floor_slice = None
+    for a, b in zip(full[::-1][:-1], full[::-1][1:]):  # walk from the closed end
+        acc += np.linalg.norm(result.centers[a] - result.centers[b])
+        if acc >= thickness:
+            floor_slice = b
+            break
+    if floor_slice is None or floor_slice == full[0]:
+        return None
+    keep = sorted(set(idx.tolist()) | {int(floor_slice)})
+    ordered = np.array(keep[::order])
+    return ordered, int(np.where(ordered == floor_slice)[0][0])
+
+
+def primitive_mesh(result, shape=None, slices=None, hollow=None):
+    """Closed mesh of one part.
+
+    Solid: the side surface plus a cap at each end. Hollow (hollow =
+    (wall, open_end)): outer side, a rim at the open end, an inner side
+    going down to a floor, and the cap at the closed end, so the walls and
+    the floor have thickness `wall` (a fraction of the profile's radius).
+    `shape` and `slices` give lower-detail versions (see gameready.py).
+    """
+    shape = result.profile.shape if shape is None else shape
+    sharp = result.kind == "rect"
+    layout = hollow_layout(result, slices, *hollow) if hollow else None
+    if layout is None:
+        rings = result.rings(shape, slices)
+        pieces = [_side(rings, sharp), _cap(rings[0], flip=True), _cap(rings[-1])]
+    else:
+        idx, floor = layout
+        outer = result.rings(shape, idx)
+        inner = result.rings(inset_shape(shape, result.kind, hollow[0]), idx[: floor + 1])
+        pieces = [
+            _side(outer, sharp),
+            _cap(outer[-1]),  # bottom, at the closed end
+            _rim(outer[0], inner[0]),  # top edge, at the open end
+            _side(inner, sharp, flip=True),  # inside wall, facing the axis
+            _cap(inner[-1], flip=True),  # floor, facing the opening
+        ]
+
+    verts, faces, base = [], [], 0
+    for v, f in pieces:
+        verts.append(np.asarray(v, dtype=float))
+        faces.append(np.asarray(f, dtype=np.int64) + base)
+        base += len(v)
     vertices = np.concatenate(verts)
     faces = np.concatenate(faces)
     if signed_volume(vertices, faces) < 0:
@@ -88,11 +164,11 @@ def transform_vertices(vertices, translate=(0, 0, 0), rotate=(0, 0, 0), scale=(1
     return local @ euler_matrix(*rotate).T + pivot + np.asarray(translate, dtype=float)
 
 
-def part_mesh(result, name, image_size, place=None, shape=None, slices=None):
+def part_mesh(result, name, image_size, place=None, shape=None, slices=None, hollow=None):
     """Mesh of one part. The texture comes from where the part sits in the
     photo, so it stays attached when `place` (a function on vertex arrays,
     e.g. the user's 3D edits) moves the part afterwards."""
-    v, f = primitive_mesh(result, shape, slices)
+    v, f = primitive_mesh(result, shape, slices, hollow)
     uv = photo_uv(v, image_size)
     if place is not None:
         v = place(v)

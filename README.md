@@ -70,6 +70,15 @@ taşıyabilir, döndürebilir ya da ölçekleyebilirsin. Diğer parçalar deği�
 masa tablasını büyütünce bacaklar olduğu gibi kalır. Seçili parçanın ekseni sarı çizilir.
 Doku, parçanın fotoğraftaki yerinden alındığı için düzenlemeden sonra da parçanın üstünde kalır.
 
+**İçi boş parçalar:** Parçayı seçip **Hollow** kutusunu işaretlersen parçanın bir ucu açılır ve
+içi boşaltılır. Bardak, kupa ve vazo gibi nesneler için kullanılır.
+- **Wall thickness:** duvar kalınlığı, parçanın yarıçapının yüzdesi olarak (%3–%80). Taban da
+  aynı kalınlıkta olur ve kapalı kalır.
+- **Open end:** hangi ucun açık olacağı. *Profile end*, profili çizdiğin uçtur (kupada genelde üst).
+
+Collider'lar da buna uyar: bir taban ve etrafında ince duvar parçaları oluşur, böylece oyunda
+kupanın içine bir şey konabilir.
+
 ### Oyuna hazır çıktı: LOD ve collider
 
 Her parçanın bir silindir ya da kutu olduğu bilindiği için iki şey neredeyse bedavaya geliyor.
@@ -134,6 +143,8 @@ Bu sürüm uçtan uca çalışan bir başlangıç. Makaleye göre bilerek basitl
   birleştiriliyor, model ana parçasına göre dik duracak şekilde döndürülüyor.
 - **Post-snapping yok.** Makalede her parçadan sonra küçük bir hizalama araması yapılıyor (±%10).
 - **Kopyala-yapıştır, küre primitifi, arka plan doldurma (inpainting) yok.**
+- **İçi boş parçalar bizim eklememiz.** Makale içi boş nesneleri desteklemiyor. İç yüzeyin ve
+  ağız kenarının dokusu da fotoğraftan izdüşümle alınıyor, o yüzden gerçekçi olmayabilir.
 - **Arka yüz dokusu:** ortografik izdüşüm sayesinde arka yüz ön yüzün aynası oluyor, makaledeki
   simetri varsayımıyla aynı sonuç. Görünmeyen yan yüzlerdeki boşluklar doldurulmuyor.
 

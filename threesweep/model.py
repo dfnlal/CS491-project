@@ -33,6 +33,13 @@ class PartSpec:
     translate: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
     rotate: list = field(default_factory=lambda: [0.0, 0.0, 0.0])  # degrees
     scale: list = field(default_factory=lambda: [1.0, 1.0, 1.0])
+    # hollow parts (e.g. the inside of a cup)
+    hollow: bool = False
+    wall: float = 0.15  # wall and floor thickness, as a fraction of the radius
+    open_end: str = "start"  # "start": the end where the profile was drawn; or "end"
+
+    def hollow_args(self):
+        return (self.wall, self.open_end) if self.hollow else None
 
     def reset_edits(self):
         self.translate, self.rotate, self.scale = [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]
@@ -127,7 +134,10 @@ class Model:
         r = self.results[i]
         extra = lod_args(r, LOD_LEVELS[lod]) if lod else {}
         rot = self.level_rotation()
-        return part_mesh(r, self.part_name(i), self.image_size, place=lambda v: self._place(v, i, rot), **extra)
+        return part_mesh(
+            r, self.part_name(i), self.image_size, place=lambda v: self._place(v, i, rot),
+            hollow=self.specs[i].hollow_args(), **extra,
+        )
 
     def _place(self, points, i, rot):
         s, r = self.specs[i], self.results[i]
@@ -143,7 +153,9 @@ class Model:
         rot = self.level_rotation()
         out = []
         for i, r in enumerate(self.results):
-            out += part_colliders(r, self.part_name(i), place=lambda v, i=i: self._place(v, i, rot))
+            out += part_colliders(
+                r, self.part_name(i), place=lambda v, i=i: self._place(v, i, rot), hollow=self.specs[i].hollow_args()
+            )
         return out
 
     def save(self, path):
