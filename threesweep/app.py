@@ -42,6 +42,7 @@ from .gameready import LOD_LEVELS
 from .geometry import project
 from .model import Model, PartSpec, ring_outline_points
 from .primitives import ellipse_outline
+from .depth import DepthAnything
 from .segmentation import MobileSam, SegmenterUnavailable
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -77,18 +78,17 @@ class SegmentSignals(QObject):
     failed = pyqtSignal(int, str)
 
 
-class SegmentJob(QRunnable):
-    """One segmentation request, run outside the UI thread."""
+class BackgroundJob(QRunnable):
+    """One AI model call, run outside the UI thread."""
 
-    def __init__(self, job_id, segment, image, points, labels):
+    def __init__(self, job_id, fn, *args):
         super().__init__()
         self.signals = SegmentSignals()
-        self.job_id, self.segment = job_id, segment
-        self.args = (image, points, labels)
+        self.job_id, self.fn, self.args = job_id, fn, args
 
     def run(self):
         try:
-            mask = self.segment(*self.args)
+            mask = self.fn(*self.args)
         except Exception as err:
             self.signals.failed.emit(self.job_id, str(err))
         else:
@@ -136,6 +136,7 @@ class Canvas(QWidget):
         self.clicks = []
         self.suggestion_overlay = None
         self.mask_overlay = None
+        self.highlight = set()
         self.zoom = 1.0
         self.pan = QPointF(0, 0)
         self._pan_from = None
@@ -302,7 +303,8 @@ class Canvas(QWidget):
             painter.drawPoint(QPointF(x, y))
 
         for i, result in enumerate(self.model.results):
-            self.draw_result(painter, result, PART_COLORS[i % len(PART_COLORS)])
+            color = "#ffca28" if i in self.highlight else PART_COLORS[i % len(PART_COLORS)]
+            self.draw_result(painter, result, color)
         if self.preview is not None:
             self.draw_result(painter, self.preview, "#ffffff", show_hits=True)
         self.draw_strokes(painter)
@@ -396,6 +398,8 @@ class MainWindow(QMainWindow):
         self.model = Model()
         self.segmenter = None
         self.suggestion = None
+        self.depth_model = None
+        self.depth_suggestion = None
         self.job_id = 0
         self.jobs = {}
         self.pool = QThreadPool(self)
@@ -409,7 +413,9 @@ class MainWindow(QMainWindow):
         self.resize(1300, 860)
         self.viewer_procs = []
         self.view3d = None
-        if image_path:
+        if image_path and Path(image_path).suffix.lower() == ".json":
+            self.load_project(image_path)
+        elif image_path:
             self.load_image(image_path)
 
     # --- UI setup --------------------------------------------------------
@@ -498,12 +504,18 @@ class MainWindow(QMainWindow):
         )
         self.select_act.toggled.connect(self.toggle_selecting)
         self.accept_act = QAction("Accept", self)
-        self.accept_act.triggered.connect(self.accept_selection)
+        self.accept_act.triggered.connect(self.accept_suggestion)
         self.reject_act = QAction("Reject", self)
-        self.reject_act.triggered.connect(self.reject_selection)
+        self.reject_act.triggered.connect(self.reject_suggestion)
         self.clear_mask_act = QAction("Clear selection", self)
         self.clear_mask_act.triggered.connect(self.clear_selection)
-        tb.addActions([self.select_act, self.accept_act, self.reject_act, self.clear_mask_act])
+        self.depth_act = QAction("Suggest depth (AI)", self)
+        self.depth_act.setToolTip(
+            "Checks whether each tilted part leans toward the camera or away from it.\n"
+            "Runs on this computer; the photo is not sent anywhere."
+        )
+        self.depth_act.triggered.connect(self.suggest_depth)
+        tb.addActions([self.select_act, self.depth_act, self.accept_act, self.reject_act, self.clear_mask_act])
         self.select_status = QLabel()
         tb.addWidget(self.select_status)
         self.update_selection_actions()
@@ -511,8 +523,8 @@ class MainWindow(QMainWindow):
     # --- object selection (AI suggestion) --------------------------------
 
     def update_selection_actions(self):
-        self.accept_act.setEnabled(self.suggestion is not None)
-        self.reject_act.setEnabled(bool(self.canvas.clicks))
+        self.accept_act.setEnabled(self.suggestion is not None or bool(self.depth_suggestion))
+        self.reject_act.setEnabled(bool(self.canvas.clicks) or bool(self.depth_suggestion))
         self.clear_mask_act.setEnabled(self.model.mask is not None)
 
     def toggle_selecting(self, on):
@@ -545,7 +557,7 @@ class MainWindow(QMainWindow):
         self.suggestion = None
         self.canvas.suggestion_overlay = None
         self.job_id += 1
-        job = SegmentJob(
+        job = BackgroundJob(
             self.job_id, self.segmenter.segment, self.model.image,
             [c[:2] for c in self.canvas.clicks], [c[2] for c in self.canvas.clicks],
         )
@@ -578,10 +590,78 @@ class MainWindow(QMainWindow):
         self.select_status.setText(f" No outline: {message}")
 
     def drop_suggestion(self):
+        self.depth_suggestion = None
+        self.canvas.highlight = set()
         self.job_id += 1  # results still on their way are ignored
         self.suggestion = None
         self.canvas.clicks = []
         self.canvas.suggestion_overlay = None
+        self.select_status.setText("")
+        self.update_selection_actions()
+        self.canvas.update()
+
+    def accept_suggestion(self):
+        if self.depth_suggestion:
+            self.accept_depth()
+        else:
+            self.accept_selection()
+
+    def reject_suggestion(self):
+        if self.depth_suggestion:
+            self.drop_depth_suggestion()
+        else:
+            self.reject_selection()
+
+    def suggest_depth(self):
+        if not self.require_image():
+            return
+        if not self.model.results:
+            QMessageBox.information(self, "3-Sweep", "Model at least one part first.")
+            return
+        if self.depth_model is None:
+            try:
+                self.depth_model = DepthAnything()
+            except SegmenterUnavailable as err:
+                QMessageBox.information(self, "Suggest depth", str(err))
+                return
+            except Exception as err:
+                QMessageBox.warning(self, "Suggest depth", f"Could not load the model: {err}")
+                return
+        self.select_act.setChecked(False)
+        self.drop_suggestion()
+        self.job_id += 1
+        job = BackgroundJob(self.job_id, self.depth_model.nearness, self.model.image)
+        job.signals.done.connect(self.depth_ready)
+        job.signals.failed.connect(self.suggestion_failed)
+        self.jobs[self.job_id] = job.signals
+        self.select_status.setText(" Estimating depth...")
+        self.pool.start(job)
+
+    def depth_ready(self, job_id, nearness):
+        self.jobs.pop(job_id, None)
+        if job_id != self.job_id:
+            return
+        flips = self.model.depth_suggestions(nearness)
+        if not flips:
+            self.select_status.setText(" Depth (AI): no change suggested.")
+            return
+        self.depth_suggestion = flips
+        self.canvas.highlight = set(flips)
+        names = ", ".join(str(i + 1) for i in flips)
+        self.select_status.setText(f" AI suggestion: part {names} may lean the other way - accept or reject.")
+        self.update_selection_actions()
+        self.canvas.update()
+
+    def accept_depth(self):
+        flips = self.depth_suggestion
+        self.model.flip_parts(flips)
+        self.drop_depth_suggestion()
+        self.parts_changed()
+        self.select_status.setText(f" Depth flipped for {len(flips)} part(s).")
+
+    def drop_depth_suggestion(self):
+        self.depth_suggestion = None
+        self.canvas.highlight = set()
         self.select_status.setText("")
         self.update_selection_actions()
         self.canvas.update()
@@ -625,6 +705,8 @@ class MainWindow(QMainWindow):
         self.hint_label.setText(text)
 
     def parts_changed(self):
+        if self.depth_suggestion:
+            self.drop_depth_suggestion()
         n = len(self.model.results)
         self.setWindowTitle(f"3-Sweep - {Path(self.model.image_path).name} - {n} part{'s' if n != 1 else ''}")
         self.canvas.update()
@@ -677,8 +759,14 @@ class MainWindow(QMainWindow):
         self.parts_changed()
 
     def open_project(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Open project", "", "3-Sweep project (*.json)")
-        if not path or not self.confirm_image_rights():
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open project", str(PROJECT_ROOT / "samples"), "3-Sweep project (*.json)"
+        )
+        if path:
+            self.load_project(path)
+
+    def load_project(self, path):
+        if not self.confirm_image_rights():
             return
         try:
             self.model.load(path)

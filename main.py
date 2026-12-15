@@ -1,4 +1,4 @@
-"""Start the 3-Sweep modeling app:  python main.py [photo]"""
+"""Start the 3-Sweep modeling app:  python main.py [photo or project.json]"""
 
 import sys
 
