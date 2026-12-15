@@ -182,7 +182,7 @@ class View3D(QWidget):
             self.part_list.clear()
             self.draw_colliders()
             return
-        self.image_rgb = self.model.image[..., ::-1]
+        self.image_rgb = self.model.texture_image()[..., ::-1]
         self.update_lod_labels()
         allv = np.concatenate([m.vertices for m in self.model.part_meshes(0)])
         meshes = self.model.part_meshes(self.lod)

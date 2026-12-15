@@ -442,6 +442,16 @@ class MainWindow(QMainWindow):
         self._action(view_menu, "Fit photo to window", lambda: self.canvas.fit_view(), "F")
         self._action(view_menu, "Show 3D", self.show_3d, "Ctrl+3")
         self._action(view_menu, "Show 3D in Polyscope", self.show_3d_polyscope)
+        view_menu.addSeparator()
+        self.fill_act = QAction("Fill background in texture", self)
+        self.fill_act.setCheckable(True)
+        self.fill_act.setChecked(True)
+        self.fill_act.setToolTip(
+            "Repaints the background around the parts with the object's own colors\n"
+            "before it is used as texture. Turn off to keep the original photo."
+        )
+        self.fill_act.toggled.connect(self.toggle_fill)
+        view_menu.addAction(self.fill_act)
 
     def _build_toolbar(self):
         tb = QToolBar("Tools")
@@ -776,6 +786,7 @@ class MainWindow(QMainWindow):
         self.select_act.setChecked(False)
         self.drop_suggestion()
         self.sens_slider.setValue(round(self.model.sensitivity * 10))
+        self.fill_act.setChecked(self.model.fill_texture)
         self.canvas.set_image(self.model.image)
         self.parts_changed()
 
@@ -799,6 +810,10 @@ class MainWindow(QMainWindow):
         self.canvas.reset_stroke()
         if self.model.image is not None:
             self.parts_changed()
+
+    def toggle_fill(self, on):
+        self.model.fill_texture = on
+        self.parts_changed()
 
     def toggle_edges(self, on):
         self.canvas.show_edges = on
@@ -841,7 +856,7 @@ class MainWindow(QMainWindow):
             return
         folder = Path(tempfile.mkdtemp(prefix="threesweep_"))
         scene = folder / "scene.npz"
-        save_scene(scene, self.model.part_meshes(), self.model.image)
+        save_scene(scene, self.model.part_meshes(), self.model.texture_image())
         out = Path(self.model.image_path).with_name(Path(self.model.image_path).stem + "_edited.glb")
         proc = subprocess.Popen(
             [sys.executable, "-m", "threesweep.viewer", str(scene), "--out", str(out)], cwd=str(PROJECT_ROOT)
@@ -869,10 +884,11 @@ class MainWindow(QMainWindow):
         colliders = self.model.colliders() if with_colliders else None
         frame = export_frame(self.model.part_meshes(0))  # same placement for every LOD file
         written = []
+        texture = self.model.texture_image()
         try:
             for lod in levels:
                 target = path if len(levels) == 1 else path.with_name(f"{path.stem}_{LOD_LEVELS[lod].name}{path.suffix}")
-                written += export_model(target, self.model.part_meshes(lod), self.model.image, colliders, frame)
+                written += export_model(target, self.model.part_meshes(lod), texture, colliders, frame)
         except (OSError, ValueError) as err:
             QMessageBox.warning(self, "3-Sweep", f"Export failed: {err}")
             return
