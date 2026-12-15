@@ -21,6 +21,7 @@ from .gameready import LOD_LEVELS, lod_args, part_colliders
 from .geometry import normalize, rotation_between
 from .mesh import part_mesh, transform_vertices
 from .sweep import SweepOptions, build_primitive
+from .texture import filled_texture
 
 
 def mask_to_text(mask):
@@ -85,6 +86,7 @@ class Model:
         self.image_path = None
         self.edge_map = None
         self.mask = None
+        self.fill_texture = True
         self.sensitivity = 1.0
         self.specs = []
         self.results = []
@@ -176,6 +178,13 @@ class Model:
             keep_results.append(result)
         self.specs, self.results = keep_specs, keep_results
 
+    def texture_image(self):
+        """The photo as used for the texture: background near the parts
+        repainted, unless the user keeps the original (FR21)."""
+        if not self.fill_texture:
+            return self.image
+        return filled_texture(self.image, self.results, self.mask)
+
     def part_name(self, i):
         return f"part_{i}_{'cylinder' if self.results[i].kind == 'circle' else 'cuboid'}"
 
@@ -228,6 +237,7 @@ class Model:
             "version": 1,
             "image": image_ref,
             "sensitivity": self.sensitivity,
+            "fill_texture": self.fill_texture,
             "parts": [s.to_dict() for s in self.specs],
         }
         if self.mask is not None:
@@ -241,6 +251,7 @@ class Model:
         if not image.is_absolute():
             image = path.parent / image
         self.load_image(image, data.get("sensitivity", 1.0))
+        self.fill_texture = bool(data.get("fill_texture", True))
         if data.get("mask"):
             self.set_mask(mask_from_text(data["mask"]))
         self.specs = [PartSpec(**p) for p in data["parts"]]

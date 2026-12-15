@@ -89,6 +89,15 @@ düğmesine bas. Model (Depth Anything V2 Small, Apache 2.0) fotoğrafın derinl
 **Reject** hiçbir şeyi değiştirmez. Düz duran, derinliği net olmayan ya da çevrilince
 modeli değiştirmeyen parçalar (ör. tek başına dik duran bir silindir) için öneri yapılmaz. Model bilgisayarda çalışır.
 
+### Doku
+
+Doku fotoğraftan alınır. Parçaların kenarındaki ve görünmeyen yüzlerindeki noktalar fotoğrafta
+çoğu zaman nesnenin hemen dışına, masaya ya da duvara denk gelir. Bunu önlemek için parçaların
+çevresinde nesneye ait olmayan pikseller, nesnenin kendi renkleriyle yeniden boyanır. Nesne
+seçimi (AI) kabul edildiyse nesnenin ne olduğunu o sınır belirler, yoksa parçaların kendi sınırı.
+**View > Fill background in texture** ile kapatılırsa fotoğrafın orijinal hali kullanılır.
+Seçim proje dosyasına kaydedilir.
+
 ### 3D görünüm ve düzenleme
 
 **Show 3D** (`Ctrl+3`) modeli ayrı bir pencerede gösterir. Listeden bir parça seçip
@@ -148,6 +157,7 @@ Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
 | `threesweep/model.py` | Fotoğraf + parçalar, proje dosyası | – |
 | `threesweep/segmentation.py` | Tıklamayla nesne seçimi (MobileSAM, ONNX Runtime) | – |
 | `threesweep/depth.py` | Derinlik önerisi (Depth Anything V2 Small, ONNX Runtime) | – |
+| `threesweep/texture.py` | Dokuda arka planı nesnenin renkleriyle doldurma | – |
 | `threesweep/export.py` | GLB / OBJ dışa aktarma | – |
 | `threesweep/app.py` | Çizim arayüzü (PyQt6) | – |
 | `threesweep/view3d.py` | Uygulama içindeki 3D görünüm ve parça düzenleme (pyqtgraph) | – |
