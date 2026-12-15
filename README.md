@@ -63,6 +63,23 @@ Araç çubuğundaki seçenekler (makaledeki kısıtlar):
 | Flip depth | Parça kameraya doğru değil de ters yöne eğik çıktıysa diğer çözümü seçer |
 | Show edges / Edge sensitivity | Bulunan kenarları gösterir, hassasiyeti ayarlar |
 
+### Nesne seçimi (AI)
+
+İlk kullanımdan önce model dosyalarını bir kez indir (yaklaşık 45 MB):
+
+```bash
+python tools/download_models.py
+```
+
+1. **Select object (AI)** düğmesine bas ve nesneye tıkla. Önerilen sınır sarı görünür.
+2. Sınır fazla geniş çıktıysa, nesneye ait olmayan yere `Shift` ile tıkla. Eksik kaldıysa eksik yere tıkla.
+3. **Accept** (`Enter`) ile kabul et ya da **Reject** (`Esc`) ile reddet. Kabul edilmeyen öneri hiçbir şeyi değiştirmez.
+
+Kabul edilen sınır yeşil çizilir. Parçalar çizilirken, fotoğrafta kenarın belirsiz olduğu yerlerde
+bu sınıra yapışır ve nesnenin dışındaki kenarları dikkate almaz. Daha önce çizilmiş parçalar da
+yeni sınıra göre yeniden hesaplanır. **Clear selection** seçimi kaldırır. Seçim proje dosyasına
+kaydedilir. Model (MobileSAM, Apache 2.0) bilgisayarda çalışır, fotoğraf hiçbir yere gönderilmez.
+
 ### 3D görünüm ve düzenleme
 
 **Show 3D** (`Ctrl+3`) modeli ayrı bir pencerede gösterir. Listeden bir parça seçip
@@ -120,6 +137,7 @@ Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
 | `threesweep/mesh.py` | Parçalardan kapalı mesh, fotoğraftan doku koordinatları, parça düzenleme | Bölüm 6 (doku) |
 | `threesweep/gameready.py` | LOD seviyeleri ve fizik collider'ları | Bizim eklememiz |
 | `threesweep/model.py` | Fotoğraf + parçalar, proje dosyası | – |
+| `threesweep/segmentation.py` | Tıklamayla nesne seçimi (MobileSAM, ONNX Runtime) | – |
 | `threesweep/export.py` | GLB / OBJ dışa aktarma | – |
 | `threesweep/app.py` | Çizim arayüzü (PyQt6) | – |
 | `threesweep/view3d.py` | Uygulama içindeki 3D görünüm ve parça düzenleme (pyqtgraph) | – |

@@ -5,10 +5,12 @@ project file stays small and every part can be rebuilt (e.g. after
 changing the edge sensitivity).
 """
 
+import base64
 import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from .edges import EdgeMap, load_image
@@ -16,6 +18,18 @@ from .gameready import LOD_LEVELS, lod_args, part_colliders
 from .geometry import normalize, rotation_between
 from .mesh import part_mesh, transform_vertices
 from .sweep import SweepOptions, build_primitive
+
+
+def mask_to_text(mask):
+    """Mask as a base64 PNG, small enough to keep inside the project file."""
+    return base64.b64encode(cv2.imencode(".png", mask.astype(np.uint8) * 255)[1].tobytes()).decode("ascii")
+
+
+def mask_from_text(text):
+    mask = cv2.imdecode(np.frombuffer(base64.b64decode(text), np.uint8), cv2.IMREAD_GRAYSCALE)
+    if mask is None:
+        raise ValueError("the saved object selection is damaged")
+    return mask > 127
 
 
 @dataclass
@@ -67,6 +81,7 @@ class Model:
         self.image = None
         self.image_path = None
         self.edge_map = None
+        self.mask = None
         self.sensitivity = 1.0
         self.specs = []
         self.results = []
@@ -80,12 +95,20 @@ class Model:
         self.image = load_image(path)
         self.image_path = str(Path(path).resolve())
         self.specs, self.results = [], []
+        self.mask = None
         self.set_sensitivity(self.sensitivity if sensitivity is None else sensitivity)
 
     def set_sensitivity(self, sensitivity):
         self.sensitivity = float(sensitivity)
-        self.edge_map = EdgeMap(self.image, sensitivity=self.sensitivity)
+        self.edge_map = EdgeMap(self.image, sensitivity=self.sensitivity, mask=self.mask)
         self.rebuild()
+
+    def set_mask(self, mask):
+        """Use an accepted object selection (or None) for edge snapping."""
+        if mask is not None and mask.shape != self.image.shape[:2]:
+            raise ValueError("the object selection does not fit this photo")
+        self.mask = mask
+        self.set_sensitivity(self.sensitivity)
 
     def build(self, spec):
         return build_primitive(spec.kind, spec.s1, spec.s2, spec.s3, spec.axis, self.edge_map, spec.options())
@@ -171,6 +194,8 @@ class Model:
             "sensitivity": self.sensitivity,
             "parts": [s.to_dict() for s in self.specs],
         }
+        if self.mask is not None:
+            data["mask"] = mask_to_text(self.mask)
         path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
     def load(self, path):
@@ -180,6 +205,8 @@ class Model:
         if not image.is_absolute():
             image = path.parent / image
         self.load_image(image, data.get("sensitivity", 1.0))
+        if data.get("mask"):
+            self.set_mask(mask_from_text(data["mask"]))
         self.specs = [PartSpec(**p) for p in data["parts"]]
         self.rebuild()
 

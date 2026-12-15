@@ -1,6 +1,7 @@
 numpy
 scipy
 opencv-python
+onnxruntime
 trimesh
 pillow
 PyQt6

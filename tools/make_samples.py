@@ -25,6 +25,10 @@ def main():
         ok, buf = cv2.imencode(".png", img)
         buf.tofile(str(out / f"synthetic_{name}.png"))
         print("wrote", out / f"synthetic_{name}.png")
+    for name, maker in (("cylinder", synthetic.cylinder), ("mug", synthetic.mug)):
+        path = out / f"low_contrast_{name}.png"
+        cv2.imencode(".png", synthetic.low_contrast(maker()[0]))[1].tofile(str(path))
+        print("wrote", path)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@ Drawing one part:
      Cylinder: how open the ellipse is. Cuboid: the base's second edge.
   3. Press and drag along the part: the axis. The part snaps to the
      photo's outlines while you drag; releasing the mouse keeps it.
+"Select object" finds an object's outline from a click (AI). The outline
+guides the snapping only after it is accepted.
 Esc cancels. Right or middle drag pans, the wheel zooms.
 """
 
@@ -17,7 +19,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtCore import QObject, QPointF, QRunnable, Qt, QThreadPool, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QImage, QKeySequence, QPainter, QPen, QPolygonF, QTransform
 from PyQt6.QtWidgets import (
     QApplication,
@@ -40,6 +42,7 @@ from .gameready import LOD_LEVELS
 from .geometry import project
 from .model import Model, PartSpec, ring_outline_points
 from .primitives import ellipse_outline
+from .segmentation import MobileSam, SegmenterUnavailable
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PART_COLORS = ["#4fc3f7", "#ffb74d", "#81c784", "#e57373", "#ba68c8", "#fff176", "#4db6ac", "#f06292"]
@@ -52,6 +55,39 @@ HINTS = {
     READY: "Step 3/3 - press and drag along the part's axis.",
     SWEEP: "Step 3/3 - keep dragging along the axis, release to keep the part.",
 }
+SELECT_HINT = "Select object - click the object. Shift+click a part that does not belong to it. Enter accepts, Esc rejects."
+
+
+class SegmentSignals(QObject):
+    done = pyqtSignal(int, object)
+    failed = pyqtSignal(int, str)
+
+
+class SegmentJob(QRunnable):
+    """One segmentation request, run outside the UI thread."""
+
+    def __init__(self, job_id, segment, image, points, labels):
+        super().__init__()
+        self.signals = SegmentSignals()
+        self.job_id, self.segment = job_id, segment
+        self.args = (image, points, labels)
+
+    def run(self):
+        try:
+            mask = self.segment(*self.args)
+        except Exception as err:
+            self.signals.failed.emit(self.job_id, str(err))
+        else:
+            self.signals.done.emit(self.job_id, mask)
+
+
+def mask_overlay(mask, color, fill_alpha):
+    """Tinted object with a solid outline, for drawing over the photo."""
+    m, kernel = mask.astype(np.uint8), np.ones((3, 3), np.uint8)
+    rgba = np.zeros((*mask.shape, 4), np.uint8)
+    rgba[mask] = (*color, fill_alpha)
+    rgba[cv2.dilate(m, kernel) > cv2.erode(m, kernel)] = (*color, 255)
+    return to_qimage(rgba)
 
 
 def to_qimage(rgb_or_rgba):
@@ -82,6 +118,10 @@ class Canvas(QWidget):
         self.photo = None
         self.edge_overlay = None
         self.show_edges = False
+        self.selecting = False
+        self.clicks = []
+        self.suggestion_overlay = None
+        self.mask_overlay = None
         self.zoom = 1.0
         self.pan = QPointF(0, 0)
         self._pan_from = None
@@ -98,6 +138,7 @@ class Canvas(QWidget):
     def refresh_edges(self):
         if self.model.edge_map is not None:
             self.edge_overlay = to_qimage(self.model.edge_map.overlay_rgba())
+        self.mask_overlay = None if self.model.mask is None else mask_overlay(self.model.mask, (105, 240, 174), 0)
         self.update()
 
     def fit_view(self):
@@ -126,7 +167,7 @@ class Canvas(QWidget):
         self.s1 = self.s2 = self.s3 = None
         self.axis = []
         self.preview = None
-        self.win.show_hint(HINTS[IDLE])
+        self.win.show_hint(SELECT_HINT if self.selecting else HINTS[IDLE])
         self.update()
 
     def current_spec(self):
@@ -152,6 +193,9 @@ class Canvas(QWidget):
         if event.button() != Qt.MouseButton.LeftButton:
             return
         p = self.to_image(event.position())
+        if self.selecting:
+            self.win.add_click(p, not event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            return
         if self.state == IDLE:
             self.s1, self.s2 = p, p.copy()
             self.set_state(PROFILE)
@@ -198,7 +242,11 @@ class Canvas(QWidget):
         self.update()
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape:
+        if self.selecting and event.key() == Qt.Key.Key_Escape:
+            self.win.reject_selection()
+        elif self.selecting and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.win.accept_selection()
+        elif event.key() == Qt.Key.Key_Escape:
             self.reset_stroke()
         else:
             super().keyPressEvent(event)
@@ -231,6 +279,13 @@ class Canvas(QWidget):
         painter.drawImage(0, 0, self.photo)
         if self.show_edges and self.edge_overlay is not None:
             painter.drawImage(0, 0, self.edge_overlay)
+        if self.mask_overlay is not None:
+            painter.drawImage(0, 0, self.mask_overlay)
+        if self.suggestion_overlay is not None:
+            painter.drawImage(0, 0, self.suggestion_overlay)
+        for x, y, label in self.clicks:
+            painter.setPen(pen("#69f0ae" if label else "#ff5252", 9.0))
+            painter.drawPoint(QPointF(x, y))
 
         for i, result in enumerate(self.model.results):
             self.draw_result(painter, result, PART_COLORS[i % len(PART_COLORS)])
@@ -325,6 +380,12 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("3-Sweep")
         self.model = Model()
+        self.segmenter = None
+        self.suggestion = None
+        self.job_id = 0
+        self.jobs = {}
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(1)
         self.hint_label = QLabel()
         self.statusBar().addWidget(self.hint_label, 1)
         self.canvas = Canvas(self)
@@ -411,6 +472,128 @@ class MainWindow(QMainWindow):
             act.triggered.connect(slot)
             tb.addAction(act)
 
+        self.addToolBarBreak()
+        tb = QToolBar("Object selection")
+        tb.setMovable(False)
+        self.addToolBar(tb)
+        self.select_act = QAction("Select object (AI)", self)
+        self.select_act.setCheckable(True)
+        self.select_act.setToolTip(
+            "Click an object to find its outline. Parts then snap to that outline.\n"
+            "Runs on this computer; the photo is not sent anywhere."
+        )
+        self.select_act.toggled.connect(self.toggle_selecting)
+        self.accept_act = QAction("Accept", self)
+        self.accept_act.triggered.connect(self.accept_selection)
+        self.reject_act = QAction("Reject", self)
+        self.reject_act.triggered.connect(self.reject_selection)
+        self.clear_mask_act = QAction("Clear selection", self)
+        self.clear_mask_act.triggered.connect(self.clear_selection)
+        tb.addActions([self.select_act, self.accept_act, self.reject_act, self.clear_mask_act])
+        self.select_status = QLabel()
+        tb.addWidget(self.select_status)
+        self.update_selection_actions()
+
+    # --- object selection (AI suggestion) --------------------------------
+
+    def update_selection_actions(self):
+        self.accept_act.setEnabled(self.suggestion is not None)
+        self.reject_act.setEnabled(bool(self.canvas.clicks))
+        self.clear_mask_act.setEnabled(self.model.mask is not None)
+
+    def toggle_selecting(self, on):
+        if on and not (self.require_image() and self.load_segmenter()):
+            self.select_act.setChecked(False)
+            return
+        self.canvas.selecting = on
+        self.drop_suggestion()
+        self.canvas.reset_stroke()
+        self.canvas.setFocus()
+
+    def load_segmenter(self):
+        if self.segmenter is None:
+            try:
+                self.segmenter = MobileSam()
+            except SegmenterUnavailable as err:
+                QMessageBox.information(self, "Select object", str(err))
+            except Exception as err:
+                QMessageBox.warning(self, "Select object", f"Could not load the model: {err}")
+        return self.segmenter is not None
+
+    def add_click(self, p, on_object):
+        h, w = self.model.image.shape[:2]
+        if not (0 <= p[0] < w and 0 <= p[1] < h):
+            return
+        if not on_object and not self.canvas.clicks:
+            self.select_status.setText(" Click the object first.")
+            return
+        self.canvas.clicks.append((float(p[0]), float(p[1]), int(on_object)))
+        self.suggestion = None
+        self.canvas.suggestion_overlay = None
+        self.job_id += 1
+        job = SegmentJob(
+            self.job_id, self.segmenter.segment, self.model.image,
+            [c[:2] for c in self.canvas.clicks], [c[2] for c in self.canvas.clicks],
+        )
+        job.signals.done.connect(self.suggestion_ready)
+        job.signals.failed.connect(self.suggestion_failed)
+        self.jobs[self.job_id] = job.signals  # keep alive until it reports back
+        self.select_status.setText(" Finding the outline...")
+        self.update_selection_actions()
+        self.canvas.update()
+        self.pool.start(job)
+
+    def suggestion_ready(self, job_id, mask):
+        self.jobs.pop(job_id, None)
+        if job_id != self.job_id:  # rejected, or a newer click is on its way
+            return
+        if not mask.any():
+            self.suggestion_failed(job_id, "nothing found there")
+            return
+        self.suggestion = mask
+        self.canvas.suggestion_overlay = mask_overlay(mask, (255, 202, 40), 70)
+        self.select_status.setText(" AI suggestion - accept or reject it.")
+        self.update_selection_actions()
+        self.canvas.update()
+
+    def suggestion_failed(self, job_id, message):
+        self.jobs.pop(job_id, None)
+        if job_id != self.job_id:
+            return
+        self.drop_suggestion()
+        self.select_status.setText(f" No outline: {message}")
+
+    def drop_suggestion(self):
+        self.job_id += 1  # results still on their way are ignored
+        self.suggestion = None
+        self.canvas.clicks = []
+        self.canvas.suggestion_overlay = None
+        self.select_status.setText("")
+        self.update_selection_actions()
+        self.canvas.update()
+
+    def accept_selection(self):
+        if self.suggestion is None:
+            return
+        self.apply_mask(self.suggestion)
+        self.select_act.setChecked(False)
+
+    def reject_selection(self):
+        self.drop_suggestion()
+
+    def clear_selection(self):
+        self.apply_mask(None)
+
+    def apply_mask(self, mask):
+        before = len(self.model.results)
+        self.model.set_mask(mask)
+        self.drop_suggestion()
+        self.canvas.refresh_edges()
+        self.parts_changed()
+        lost = before - len(self.model.results)
+        if lost:
+            self.statusBar().showMessage(f"{lost} part(s) could not be rebuilt with the new outline.", 6000)
+
     # --- state for the canvas -------------------------------------------
 
     def kind(self):
@@ -455,6 +638,8 @@ class MainWindow(QMainWindow):
         except ValueError as err:
             QMessageBox.warning(self, "3-Sweep", str(err))
             return
+        self.select_act.setChecked(False)
+        self.drop_suggestion()
         self.canvas.set_image(self.model.image)
         self.parts_changed()
 
@@ -467,6 +652,8 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError, KeyError) as err:
             QMessageBox.warning(self, "3-Sweep", f"Could not open project: {err}")
             return
+        self.select_act.setChecked(False)
+        self.drop_suggestion()
         self.sens_slider.setValue(round(self.model.sensitivity * 10))
         self.canvas.set_image(self.model.image)
         self.parts_changed()
@@ -573,6 +760,8 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event):
+        self.job_id += 1
+        self.pool.waitForDone(5000)
         for proc in self.viewer_procs:
             if proc.poll() is None:
                 proc.terminate()

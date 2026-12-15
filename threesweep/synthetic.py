@@ -160,3 +160,12 @@ def box(size=(420, 440), dims=(120, 150, 80), yaw=35.0, pitch=25.0, center=(210,
         "axis": [tuple(top_center), tuple(bottom_center)],
     }
     return img, strokes, {"width": W, "height": H, "depth": D}
+
+
+def low_contrast(img, keep=0.12):
+    """Fade the object into the background, like a white cup on a white wall.
+
+    Edge detection mostly fails on such photos; object selection (AI) is
+    meant to help here.
+    """
+    return (keep * img.astype(float) + (1 - keep) * np.array(BACKGROUND, float)).round().astype(np.uint8)
