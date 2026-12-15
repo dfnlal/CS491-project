@@ -19,7 +19,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import QObject, QPointF, QRunnable, Qt, QThreadPool, pyqtSignal
+from PyQt6.QtCore import QObject, QPointF, QRunnable, QSettings, Qt, QThreadPool, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QImage, QKeySequence, QPainter, QPen, QPolygonF, QTransform
 from PyQt6.QtWidgets import (
     QApplication,
@@ -55,6 +55,20 @@ HINTS = {
     READY: "Step 3/3 - press and drag along the part's axis.",
     SWEEP: "Step 3/3 - keep dragging along the axis, release to keep the part.",
 }
+IMAGE_RIGHTS_NOTICE = (
+    "Only use photos and sketches that you have the right to use.\n\n"
+    "Models made from an image may copy its design and its colors. If someone else "
+    "took the photo or owns the design, you may need their permission, especially "
+    "before you publish or sell the model.\n\n"
+    "You are responsible for the images you open in this program."
+)
+
+
+
+def app_settings():
+    return QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope, "AssetForge", "3-Sweep")
+
+
 SELECT_HINT = "Select object - click the object. Shift+click a part that does not belong to it. Enter accepts, Esc rejects."
 
 
@@ -632,7 +646,26 @@ class MainWindow(QMainWindow):
         if path:
             self.load_image(path)
 
+    def confirm_image_rights(self):
+        """FR23: shown once, before the first image is opened."""
+        settings = app_settings()
+        if settings.value("image_rights_accepted", False, type=bool):
+            return True
+        box = QMessageBox(self)
+        box.setWindowTitle("Before you open an image")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(IMAGE_RIGHTS_NOTICE)
+        ok = box.addButton("I understand", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is not ok:
+            return False
+        settings.setValue("image_rights_accepted", True)
+        return True
+
     def load_image(self, path):
+        if not self.confirm_image_rights():
+            return
         try:
             self.model.load_image(path, self.sens_slider.value() / 10)
         except ValueError as err:
@@ -645,7 +678,7 @@ class MainWindow(QMainWindow):
 
     def open_project(self):
         path, _ = QFileDialog.getOpenFileName(self, "Open project", "", "3-Sweep project (*.json)")
-        if not path:
+        if not path or not self.confirm_image_rights():
             return
         try:
             self.model.load(path)
