@@ -65,7 +65,7 @@ Araç çubuğundaki seçenekler (makaledeki kısıtlar):
 
 ### Nesne seçimi (AI)
 
-İlk kullanımdan önce model dosyalarını bir kez indir (yaklaşık 45 MB):
+İlk kullanımdan önce model dosyalarını bir kez indir (yaklaşık 145 MB):
 
 ```bash
 python tools/download_models.py
@@ -79,6 +79,15 @@ Kabul edilen sınır yeşil çizilir. Parçalar çizilirken, fotoğrafta kenarı
 bu sınıra yapışır ve nesnenin dışındaki kenarları dikkate almaz. Daha önce çizilmiş parçalar da
 yeni sınıra göre yeniden hesaplanır. **Clear selection** seçimi kaldırır. Seçim proje dosyasına
 kaydedilir. Model (MobileSAM, Apache 2.0) bilgisayarda çalışır, fotoğraf hiçbir yere gönderilmez.
+
+### Derinlik önerisi (AI)
+
+Fotoğraftan her eğik parçanın kameraya doğru mu yoksa ondan uzağa mı eğildiği kesin
+anlaşılamaz (**Flip depth** seçeneği). Parçaları çizdikten sonra **Suggest depth (AI)**
+düğmesine bas. Model (Depth Anything V2 Small, Apache 2.0) fotoğrafın derinlik haritasını
+çıkarır; ters eğildiğini düşündüğü parçalar sarı çizilir. **Accept** bu parçaları çevirir,
+**Reject** hiçbir şeyi değiştirmez. Düz duran, derinliği net olmayan ya da çevrilince
+modeli değiştirmeyen parçalar (ör. tek başına dik duran bir silindir) için öneri yapılmaz. Model bilgisayarda çalışır.
 
 ### 3D görünüm ve düzenleme
 
@@ -138,6 +147,7 @@ Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
 | `threesweep/gameready.py` | LOD seviyeleri ve fizik collider'ları | Bizim eklememiz |
 | `threesweep/model.py` | Fotoğraf + parçalar, proje dosyası | – |
 | `threesweep/segmentation.py` | Tıklamayla nesne seçimi (MobileSAM, ONNX Runtime) | – |
+| `threesweep/depth.py` | Derinlik önerisi (Depth Anything V2 Small, ONNX Runtime) | – |
 | `threesweep/export.py` | GLB / OBJ dışa aktarma | – |
 | `threesweep/app.py` | Çizim arayüzü (PyQt6) | – |
 | `threesweep/view3d.py` | Uygulama içindeki 3D görünüm ve parça düzenleme (pyqtgraph) | – |

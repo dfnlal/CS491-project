@@ -6,13 +6,16 @@ changing the edge sensitivity).
 """
 
 import base64
+import copy
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import cv2
 import numpy as np
+from scipy.spatial import cKDTree
 
+from .depth import should_flip
 from .edges import EdgeMap, load_image
 from .gameready import LOD_LEVELS, lod_args, part_colliders
 from .geometry import normalize, rotation_between
@@ -119,6 +122,39 @@ class Model:
         self.specs.append(spec)
         self.results.append(result)
         return result
+
+    def depth_suggestions(self, nearness):
+        """Indices of the parts that the depth map says lean the other way.
+
+        A flip that leaves the finished model the same (e.g. a single upright
+        cylinder, which is stood upright either way) is not suggested.
+        """
+        flips = []
+        for i, spec in enumerate(self.specs):
+            alt_spec = replace(spec, flip_depth=not spec.flip_depth)
+            try:
+                flipped = self.build(alt_spec)
+            except ValueError:
+                continue
+            if should_flip(self.build(spec), flipped, nearness) and self._flip_changes_model(i, alt_spec):
+                flips.append(i)
+        return flips
+
+    def _flip_changes_model(self, i, alt_spec, tolerance=0.02):
+        other = copy.copy(self)
+        other.specs = self.specs[:i] + [alt_spec] + self.specs[i + 1:]
+        other.rebuild()
+        if len(other.results) != len(self.results):
+            return True
+        now, alt = self.part_mesh(i).vertices, other.part_mesh(i).vertices
+        now, alt = now - now.mean(axis=0), alt - alt.mean(axis=0)
+        gap = max(cKDTree(alt).query(now)[0].max(), cKDTree(now).query(alt)[0].max())
+        return gap > tolerance * np.ptp(now, axis=0).max()
+
+    def flip_parts(self, indices):
+        for i in indices:
+            self.specs[i].flip_depth = not self.specs[i].flip_depth
+        self.rebuild()
 
     def remove_last(self):
         if self.specs:
