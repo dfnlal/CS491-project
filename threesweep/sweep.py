@@ -12,7 +12,7 @@ to the object's outline:
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy.ndimage import median_filter, uniform_filter1d
+from scipy.ndimage import gaussian_filter1d, median_filter
 
 from .geometry import (
     normalize,
@@ -21,6 +21,7 @@ from .geometry import (
     project,
     resample_polyline,
     rotation_between,
+    smooth_polyline,
     tangents,
     to_image,
     to_world2,
@@ -35,6 +36,7 @@ class SweepOptions:
     straight_axis: bool = False  # sweep along the straight line from start to end
     radius_mode: str = "free"  # "free", "constant" or "linear" size along the axis
     flip_depth: bool = False  # use the other depth solution for the profile
+    flat_curves: bool = True  # curved cylinder axes lie parallel to the photo (paper's assumption)
     spacing: float = 5.0  # pixels between slices (paper: 5)
     max_change: float = 0.2  # largest size change between slices (paper: 20%)
     snap: bool = True
@@ -53,15 +55,25 @@ class SweepResult:
     def kind(self):
         return self.profile.kind
 
-    def rings(self):
-        """(N, K, 3) outline of every slice in world space."""
-        shape = self.profile.shape
-        vs = np.cross(self.axes, self.us)
+    def rings(self, shape=None, idx=None):
+        """(N, K, 3) outline of every slice in world space.
+
+        shape: a different outline to use (e.g. a circle with fewer points);
+        idx: only these slices.
+        """
+        shape = self.profile.shape if shape is None else shape
+        idx = slice(None) if idx is None else np.asarray(idx)
+        centers, us, axes, scales = self.centers[idx], self.us[idx], self.axes[idx], self.scales[idx]
+        vs = np.cross(axes, us)
         return (
-            self.centers[:, None, :]
-            + self.scales[:, None, None]
-            * (shape[None, :, 0:1] * self.us[:, None, :] + shape[None, :, 1:2] * vs[:, None, :])
+            centers[:, None, :]
+            + scales[:, None, None]
+            * (shape[None, :, 0:1] * us[:, None, :] + shape[None, :, 1:2] * vs[:, None, :])
         )
+
+    def pivot(self):
+        """Point that 3D edits (rotate, scale) turn around: the axis' middle."""
+        return self.centers.mean(axis=0)
 
     def radii(self):
         """Approximate half-width of each slice (circle: the radius)."""
@@ -92,11 +104,16 @@ def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
     if options.straight_axis:
         stroke = stroke[[0, -1]]
     pts = resample_polyline(stroke, options.spacing)
+    if len(pts) >= 7 and not options.straight_axis:
+        # Hand-drawn strokes wobble; the wobble should not end up in the 3D axis.
+        pts = smooth_polyline(pts, 2.0)
     d0 = normalize(pts[min(len(pts) - 1, 4)] - pts[0])
+    curved = not options.straight_axis and total_turning(pts) > np.radians(45)
+    flat = kind == "circle" and curved and options.flat_curves
 
     w1, w2, w3 = to_world2(s1), to_world2(s2), to_world2(s3)
     if kind == "circle":
-        profile = circle_profile(w1, w2, w3, d0, flip=options.flip_depth)
+        profile = circle_profile(w1, w2, w3, d0, flip=options.flip_depth, flat=flat)
     elif kind == "rect":
         profile = rect_profile(w1, w2, w3, d0, flip=options.flip_depth)
     else:
@@ -106,23 +123,26 @@ def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
     pts = pts - pts[0] + profile.center[:2]
     tan = tangents(pts)
 
+    # The axis lies in a plane (paper section 5, "Curved shapes"): depth
+    # changes linearly with image position, z = grad . (p - p0). The plane
+    # holds the profile's 3D normal, so straight axes keep the drawn tilt,
+    # and a curve that comes back (a mug handle) also comes back in depth.
+    # With `flat`, the plane is parallel to the photo, the paper's default
+    # assumption for curved parts.
     sin0 = max(float(np.linalg.norm(profile.axis[:2])), MIN_TILT)
-    tz = float(profile.axis[2])
-    # Constant tilt out of the image plane: exact for straight axes, and the
-    # paper assumes curved axes lie mostly parallel to the image anyway.
-    depth_per_pixel = tz / sin0
+    grad = (float(profile.axis[2]) / sin0) * d0
 
     centers, axes, us, scales, hits = [profile.center.copy()], [profile.axis], [profile.u], [1.0], []
     offset = np.zeros(2)
     for i in range(1, len(pts)):
         d = tan[i]
-        axis = normalize(np.array([d[0] * sin0, d[1] * sin0, tz]))
+        axis = normalize(np.array([d[0], d[1], grad @ d]))
         u = rotation_between(axes[-1], axis) @ us[-1]
         u = normalize(u - (u @ axis) * axis)
         n2 = perp(d)
 
         cxy = pts[i] + (offset @ n2) * n2  # keep the previous sideways correction
-        cz = centers[-1][2] + depth_per_pixel * np.linalg.norm(pts[i] - pts[i - 1])
+        cz = profile.center[2] + grad @ (pts[i] - pts[0])
         scale = scales[-1]
 
         if snapping:
@@ -157,8 +177,9 @@ def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
 
     centers = np.array(centers)
     scales = _apply_radius_mode(np.array(scales), centers, options.radius_mode)
-    if len(centers) >= 5:
-        centers[:, :2] = uniform_filter1d(centers[:, :2], 3, axis=0, mode="nearest")
+    if len(centers) >= 7:
+        # Snapping recenters each slice on its own; smooth out the jitter.
+        centers[:, :2] = smooth_polyline(centers[:, :2], 2.0)
 
     return SweepResult(
         profile=profile,
@@ -179,9 +200,22 @@ def _apply_radius_mode(scales, centers, mode):
         a, b = np.polyfit(s, scales, 1)
         return np.maximum(a * s + b, 1e-3)
     if len(scales) >= 5:
-        # A few missed or wrong edge hits should not dent the surface.
-        return median_filter(scales, size=5, mode="nearest")
+        # A few missed or wrong edge hits should not dent the surface, and
+        # small pixel-level noise should not make it wavy.
+        scales = median_filter(scales, size=5, mode="nearest")
+        return gaussian_filter1d(scales, 1.5, mode="nearest")
     return scales
+
+
+def total_turning(pts):
+    """Total absolute change of direction along a polyline, in radians."""
+    seg = np.diff(pts, axis=0)
+    seg = seg[np.linalg.norm(seg, axis=1) > 1e-9]
+    if len(seg) < 2:
+        return 0.0
+    ang = np.arctan2(seg[:, 1], seg[:, 0])
+    turn = (np.diff(ang) + np.pi) % (2 * np.pi) - np.pi
+    return float(np.abs(turn).sum())
 
 
 def projected_outline(result):

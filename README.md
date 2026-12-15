@@ -43,6 +43,13 @@ Araç çubuğundan **Cylinder** (silindir) ya da **Cuboid** (kutu) seç, sonra:
    kenarlara yapışıyor (önizleme beyaz, bulunan kenar noktaları pembe).
    Bırakınca parça eklenir.
 
+Parçalar birbirine otomatik bağlanır. Yeni bir parçanın ucu daha önce çizilmiş bir parçaya
+değiyorsa, derinliği o parçanın eksenine oturacak şekilde ayarlanır. Örneğin kulp kupanın
+gövdesine oturur. Kulp gibi parçaları çizerken profile **gövdeyle birleştiği yerden** başla.
+
+Model ayrıca otomatik olarak dik duracak şekilde döndürülür. Fotoğraf genelde biraz yukarıdan
+çekildiği için, bu yapılmazsa kupa geriye yatık çıkardı.
+
 `Esc` çizimi iptal eder, `Ctrl+Z` son parçayı siler. Fare tekerleği yakınlaştırır,
 sağ ya da orta tuşla sürükleyince görüntü kayar.
 
@@ -52,8 +59,26 @@ Araç çubuğundaki seçenekler (makaledeki kısıtlar):
 |---|---|
 | Straight axis | Ekseni başlangıçtan bitişe düz çizgi yapar |
 | Size along axis: Constant / Linear | Kesitin boyutunu sabit ya da doğrusal değişen tutar. Kenarlar zayıfsa çok işe yarar |
+| Flat curves | Eğri silindirleri (ör. kupa kulpu) fotoğraf düzlemine paralel kabul eder. Makalenin varsayımı, varsayılan olarak açık |
 | Flip depth | Parça kameraya doğru değil de ters yöne eğik çıktıysa diğer çözümü seçer |
 | Show edges / Edge sensitivity | Bulunan kenarları gösterir, hassasiyeti ayarlar |
+
+### Nesne seçimi (AI)
+
+İlk kullanımdan önce model dosyalarını bir kez indir (yaklaşık 45 MB):
+
+```bash
+python tools/download_models.py
+```
+
+1. **Select object (AI)** düğmesine bas ve nesneye tıkla. Önerilen sınır sarı görünür.
+2. Sınır fazla geniş çıktıysa, nesneye ait olmayan yere `Shift` ile tıkla. Eksik kaldıysa eksik yere tıkla.
+3. **Accept** (`Enter`) ile kabul et ya da **Reject** (`Esc`) ile reddet. Kabul edilmeyen öneri hiçbir şeyi değiştirmez.
+
+Kabul edilen sınır yeşil çizilir. Parçalar çizilirken, fotoğrafta kenarın belirsiz olduğu yerlerde
+bu sınıra yapışır ve nesnenin dışındaki kenarları dikkate almaz. Daha önce çizilmiş parçalar da
+yeni sınıra göre yeniden hesaplanır. **Clear selection** seçimi kaldırır. Seçim proje dosyasına
+kaydedilir. Model (MobileSAM, Apache 2.0) bilgisayarda çalışır, fotoğraf hiçbir yere gönderilmez.
 
 ### 3D görünüm ve düzenleme
 
@@ -62,12 +87,44 @@ taşıyabilir, döndürebilir ya da ölçekleyebilirsin. Diğer parçalar deği�
 masa tablasını büyütünce bacaklar olduğu gibi kalır. Seçili parçanın ekseni sarı çizilir.
 Doku, parçanın fotoğraftaki yerinden alındığı için düzenlemeden sonra da parçanın üstünde kalır.
 
+**İçi boş parçalar:** Parçayı seçip **Hollow** kutusunu işaretlersen parçanın bir ucu açılır ve
+içi boşaltılır. Bardak, kupa ve vazo gibi nesneler için kullanılır.
+- **Wall thickness:** duvar kalınlığı, parçanın yarıçapının yüzdesi olarak (%3–%80). Taban da
+  aynı kalınlıkta olur ve kapalı kalır.
+- **Open end:** hangi ucun açık olacağı. *Profile end*, profili çizdiğin uçtur (kupada genelde üst).
+
+Collider'lar da buna uyar: bir taban ve etrafında ince duvar parçaları oluşur, böylece oyunda
+kupanın içine bir şey konabilir.
+
+### Oyuna hazır çıktı: LOD ve collider
+
+Her parçanın bir silindir ya da kutu olduğu bilindiği için iki şey neredeyse bedavaya geliyor.
+Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
+
+- **LOD (detay seviyeleri):** Kesitteki nokta sayısı azaltılıyor ve sadece şekli korumak için
+  gereken dilimler tutuluyor (Douglas–Peucker). Düz ve kalınlığı sabit bir parça için iki uç
+  yeterli. Örnek silindir: High 4.320, Medium 64, Low 32 üçgen.
+- **Collider:** Her parça, ekseninin yeterince düz olan her bölümü için bir dışbükey (convex)
+  parçayla kaplanıyor. Kıvrık boru 4 parça, kutu ve düz silindir 1 parça oluyor. Ayrıca her
+  collider için tam ölçüler (kutu ya da silindir, merkez, dönüş, boyut) çıkarılıyor. 3D'de
+  yapılan düzenlemeler collider'lara da uygulanıyor.
+
+3D görünümde **Detail level** ile seviyeler arasında geçip üçgen sayılarını görebilir,
+**Show colliders** ile collider'ları yeşil olarak gösterebilirsin.
+
 ### Kaydetme ve dışa aktarma
 
 - **File > Save project** (`.json`): çizgileri ve düzenlemeleri saklar, sonra açıp devam edebilirsin.
 - **Export** (`.glb` ya da `.obj`): Godot, Unity ve Blender için. Her parça dosyada ayrı bir
   nesne olarak kalır. Model Y yukarı olacak şekilde, 1×1×1 kutuya sığacak boyutta ve
   zemine (Y = 0) oturmuş olarak kaydedilir. Fotoğraf doku olarak eklenir.
+  - Detay seviyesi seçilebilir. "All levels" seçilirse `_LOD0`, `_LOD1`, `_LOD2` diye üç dosya yazılır.
+  - **Add physics colliders** açıksa:
+    - `.glb` dosyasına `-convcolonly` ile biten collider nesneleri eklenir. **Godot** bunları
+      içe aktarırken otomatik olarak çarpışma şekline çevirir. Blender'da ekstra nesne olarak
+      görünürler, gizlenebilirler.
+    - `<ad>_colliders.json` dosyasına tam kutu/silindir ölçüleri yazılır. Unity gibi motorlarda
+      collider'ları bir script ile eklemek için.
 
 ## Kod yapısı
 
@@ -78,7 +135,9 @@ Doku, parçanın fotoğraftaki yerinden alındığı için düzenlemeden sonra d
 | `threesweep/primitives.py` | İlk iki çizgiden 3D daire ya da dikdörtgen profil | Bölüm 4 "Profile", Ek A |
 | `threesweep/sweep.py` | Profili eksen boyunca taşıma ve kenarlara yapıştırma, boyut kısıtları | Bölüm 4 "Sweeping" |
 | `threesweep/mesh.py` | Parçalardan kapalı mesh, fotoğraftan doku koordinatları, parça düzenleme | Bölüm 6 (doku) |
+| `threesweep/gameready.py` | LOD seviyeleri ve fizik collider'ları | Bizim eklememiz |
 | `threesweep/model.py` | Fotoğraf + parçalar, proje dosyası | – |
+| `threesweep/segmentation.py` | Tıklamayla nesne seçimi (MobileSAM, ONNX Runtime) | – |
 | `threesweep/export.py` | GLB / OBJ dışa aktarma | – |
 | `threesweep/app.py` | Çizim arayüzü (PyQt6) | – |
 | `threesweep/view3d.py` | Uygulama içindeki 3D görünüm ve parça düzenleme (pyqtgraph) | – |
@@ -95,13 +154,15 @@ Bu sürüm uçtan uca çalışan bir başlangıç. Makaleye göre bilerek basitl
   eklenecekse `geometry.project` ve `sweep.py`'deki derinlik adımı değişmeli.
 - **Kenar bulma Canny ile.** Makale gPb konturlarını kullanıyor. Daha iyi bir kenar
   haritası `EdgeMap.__init__` değiştirilerek eklenebilir.
-- **Eğri eksenlerde eğim sabit.** Eksenin görüntü düzleminden çıkış açısı parça boyunca
-  sabit tutuluyor. Düz eksenlerde bu kesin doğru. Makale de eğri eksenlerin büyük ölçüde
-  görüntü düzlemine paralel olduğunu varsayıyor.
-- **Parçalar arası kısıtlar yok.** Paralellik, eş doğrusallık, eş düzlemlilik optimizasyonu
-  (Bölüm 5) henüz yazılmadı. Parçalar şimdilik birbirinden bağımsız konumlanıyor.
+- **Eğri eksenler bir düzlemde.** Makaledeki gibi eksen bir düzlemde kabul ediliyor. Eğri
+  silindirlerde bu düzlem varsayılan olarak fotoğrafa paralel ("Flat curves").
+- **Parçalar arası kısıtlar basit.** Makaledeki paralellik, eş doğrusallık, eş düzlemlilik
+  optimizasyonu (Bölüm 5) yok. Yerine iki basit kural var: birbirine değen parçalar derinlikte
+  birleştiriliyor, model ana parçasına göre dik duracak şekilde döndürülüyor.
 - **Post-snapping yok.** Makalede her parçadan sonra küçük bir hizalama araması yapılıyor (±%10).
 - **Kopyala-yapıştır, küre primitifi, arka plan doldurma (inpainting) yok.**
+- **İçi boş parçalar bizim eklememiz.** Makale içi boş nesneleri desteklemiyor. İç yüzeyin ve
+  ağız kenarının dokusu da fotoğraftan izdüşümle alınıyor, o yüzden gerçekçi olmayabilir.
 - **Arka yüz dokusu:** ortografik izdüşüm sayesinde arka yüz ön yüzün aynası oluyor, makaledeki
   simetri varsayımıyla aynı sonuç. Görünmeyen yan yüzlerdeki boşluklar doldurulmuyor.
 
@@ -117,5 +178,5 @@ bilgisayarlarda **View > Show 3D in Polyscope** ile o görüntüleyici de açıl
 1. Gerçek fotoğraflarla deneme (sade arka plan, net kenarlar), çıkan sorunları not etme
 2. Perspektif kamera ve bakış açısı ayarı
 3. Parçalar arası kısıt optimizasyonu (Bölüm 5): masa bacaklarının paralel olması gibi
-4. Yeni özellikler: SAM ile nesne seçimi, monodepth ile derinlik önerisi, oyuna hazır çıktı
-   (parçaları birleştirme, LOD, collider)
+4. Yeni özellikler: SAM ile nesne seçimi, monodepth ile derinlik önerisi, parçaları tek
+   kapalı mesh'te birleştirme, Godot/Blender eklentisi

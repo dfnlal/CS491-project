@@ -33,7 +33,7 @@ def load_image(path, max_size=1600):
 class EdgeMap:
     """Edge pixels of a photo plus the image gradient used to check edge direction."""
 
-    def __init__(self, image_bgr, sensitivity=1.0, blur_sigma=1.2):
+    def __init__(self, image_bgr, sensitivity=1.0, blur_sigma=1.2, mask=None):
         gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY) if image_bgr.ndim == 3 else image_bgr
         blurred = cv2.GaussianBlur(gray, (0, 0), blur_sigma)
         otsu, _ = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
@@ -45,6 +45,34 @@ class EdgeMap:
         self.gx = cv2.Sobel(blurred, cv2.CV_32F, 1, 0, ksize=3)
         self.gy = cv2.Sobel(blurred, cv2.CV_32F, 0, 1, ksize=3)
         self.h, self.w = gray.shape
+        self.mask = self.reach = None
+        if mask is not None and mask.any():
+            self._use_mask(mask)
+
+    def _use_mask(self, mask, gap=3, margin=4):
+        """Let the outline of a selected object guide the snapping.
+
+        Photo edges near the outline are kept, because they are more exact
+        than a predicted mask; the outline only fills the gaps between them.
+        Rays that start on the object also ignore edges beyond it.
+        """
+        m = mask.astype(np.uint8)
+        kernel = np.ones((3, 3), np.uint8)
+        outline = (m - cv2.erode(m, kernel)) > 0  # none along the photo's border
+        near_edge = cv2.dilate(self.edges.astype(np.uint8), np.ones((2 * gap + 1,) * 2, np.uint8)) > 0
+        added = outline & ~near_edge
+        thick = (cv2.dilate(added.astype(np.uint8), kernel) > 0) & ~self.hit_mask
+        soft = cv2.GaussianBlur(m.astype(np.float32) * 255, (0, 0), 2.0)
+        self.gx[thick] = cv2.Sobel(soft, cv2.CV_32F, 1, 0, ksize=3)[thick]
+        self.gy[thick] = cv2.Sobel(soft, cv2.CV_32F, 0, 1, ksize=3)[thick]
+        self.edges |= added
+        self.hit_mask |= thick
+        self.mask = mask.astype(bool)
+        self.reach = cv2.dilate(m, np.ones((2 * margin + 1,) * 2, np.uint8)) > 0
+
+    def _on_object(self, p):
+        x, y = int(round(p[0])), int(round(p[1]))
+        return self.mask is not None and 0 <= x < self.w and 0 <= y < self.h and bool(self.mask[y, x])
 
     def cast_ray(self, origin, direction, d_min, d_max, expected=None, step=0.5, max_angle_deg=60.0):
         """Distance along a ray (image space) to the best edge crossing, or None.
@@ -71,6 +99,8 @@ class EdgeMap:
         gn = np.linalg.norm(g, axis=1)
         cos_angle = np.abs(g @ direction) / np.maximum(gn, 1e-9)
         ok = self.hit_mask[yi, xi] & (gn > 1e-6) & (cos_angle >= np.cos(np.radians(max_angle_deg)))
+        if self._on_object(origin):
+            ok &= self.reach[yi, xi]
         if not ok.any():
             return None
         cand = ts[ok]

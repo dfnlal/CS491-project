@@ -77,6 +77,41 @@ def bent_pipe(size=(500, 420), center=(250, 330), radius=150, thickness=50, star
     return img, strokes, {"radius": thickness / 2}
 
 
+def mug(size=(520, 440), body=(120, 300, 90, 360), handle_center=(300, 225), handle_radius=(70, 80), thickness=28):
+    """Mug seen from the side: a can-shaped body and a C-shaped handle on the right.
+
+    The handle strokes start with a fat ellipse (as people tend to draw it)
+    to check that the handle still comes out flat, not twisted in depth.
+    """
+    w, h = size
+    x0, x1, top, bottom = body
+    img = np.full((h, w, 3), BACKGROUND, np.uint8)
+    cx, cy = handle_center
+    rx, ry = handle_radius
+    cv2.ellipse(img, (cx, cy), (rx, ry), 0, -90, 90, (40, 40, 190), thickness, cv2.LINE_AA)
+    cv2.rectangle(img, (x0, top), (x1, bottom), (40, 40, 200), -1, cv2.LINE_AA)
+    cv2.ellipse(img, ((x0 + x1) // 2, bottom), ((x1 - x0) // 2, 12), 0, 0, 180, (40, 40, 200), -1, cv2.LINE_AA)
+
+    def at(rx_, ry_, deg):
+        t = np.radians(deg)
+        return np.array([cx + rx_ * np.cos(t), cy + ry_ * np.sin(t)])
+
+    start, end = -70, 70
+    inner = at(rx - thickness / 2, ry - thickness / 2, start)
+    outer = at(rx + thickness / 2, ry + thickness / 2, start)
+    mid = 0.5 * (inner + outer)
+    tangent = at(rx, ry, start + 1) - at(rx, ry, start)
+    tangent /= np.linalg.norm(tangent)
+    strokes = {
+        "kind": "circle",
+        "s1": tuple(outer),
+        "s2": tuple(inner),
+        "s3": tuple(mid + 0.6 * (thickness / 2) * tangent),
+        "axis": [tuple(at(rx, ry, t)) for t in np.linspace(start, end, 50)],
+    }
+    return img, strokes, {"radius": thickness / 2, "handle_height": 2 * ry}
+
+
 def box(size=(420, 440), dims=(120, 150, 80), yaw=35.0, pitch=25.0, center=(210, 230)):
     """Box (width, height, depth) seen from above at an angle.
 
@@ -125,3 +160,12 @@ def box(size=(420, 440), dims=(120, 150, 80), yaw=35.0, pitch=25.0, center=(210,
         "axis": [tuple(top_center), tuple(bottom_center)],
     }
     return img, strokes, {"width": W, "height": H, "depth": D}
+
+
+def low_contrast(img, keep=0.12):
+    """Fade the object into the background, like a white cup on a white wall.
+
+    Edge detection mostly fails on such photos; object selection (AI) is
+    meant to help here.
+    """
+    return (keep * img.astype(float) + (1 - keep) * np.array(BACKGROUND, float)).round().astype(np.uint8)

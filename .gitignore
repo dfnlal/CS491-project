@@ -6,6 +6,9 @@ venv/
 .vscode/
 .idea/
 
+# downloaded AI models (tools/download_models.py)
+models/
+
 # exported models and project files made while testing
 *.glb
 *.obj

@@ -41,8 +41,13 @@ def _tilted_axis(d, sin_t, flip):
     return np.array([sin_t * d[0], sin_t * d[1], cos_t if flip else -cos_t])
 
 
-def circle_profile(s1, s2, s3, sweep_dir, flip=False, segments=48):
-    """Circle in 3D whose projection is the ellipse given by S1-S2 and S3."""
+def circle_profile(s1, s2, s3, sweep_dir, flip=False, segments=48, flat=False):
+    """Circle in 3D whose projection is the ellipse given by S1-S2 and S3.
+
+    flat: the axis is parallel to the photo, whatever S3 says. Used for
+    curved parts, whose cross-section is often not round (a mug handle is
+    a flattened tube), so the ellipse's openness would give a wrong tilt.
+    """
     s1, s2, s3, d = (np.asarray(p, dtype=float) for p in (s1, s2, s3, sweep_dir))
     c = 0.5 * (s1 + s2)
     a = 0.5 * np.linalg.norm(s2 - s1)
@@ -51,7 +56,7 @@ def circle_profile(s1, s2, s3, sweep_dir, flip=False, segments=48):
     um = (s2 - s1) / (2.0 * a)
     vm = perp(um)
     b = abs(np.dot(s3 - c, vm))
-    ratio = min(b / a, 1.0)  # = |cos| of the tilt between circle normal and view direction
+    ratio = 0.0 if flat else min(b / a, 1.0)  # = |cos| of the tilt between circle normal and view direction
     side = 1.0 if np.dot(d, vm) >= 0 else -1.0
     axis = _tilted_axis(side * vm, np.sqrt(1.0 - ratio * ratio), flip)
     u = np.array([um[0], um[1], 0.0])  # the major axis stays parallel to the image

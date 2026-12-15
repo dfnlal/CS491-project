@@ -82,6 +82,25 @@ def resample_polyline(pts, spacing):
     return np.stack([np.interp(t, s, pts[:, 0]), np.interp(t, s, pts[:, 1])], axis=1)
 
 
+def smooth_polyline(pts, sigma):
+    """Gaussian smoothing that keeps both end points and leaves straight lines straight.
+
+    The ends are padded by point reflection (p0 - (pk - p0)), so a plain
+    filter would not pull them inward.
+    """
+    from scipy.ndimage import gaussian_filter1d
+
+    pts = np.asarray(pts, dtype=float)
+    n = len(pts)
+    pad = min(int(np.ceil(3 * sigma)), n - 1)
+    if pad < 1:
+        return pts.copy()
+    head = 2 * pts[0] - pts[pad:0:-1]
+    tail = 2 * pts[-1] - pts[-2 : -pad - 2 : -1]
+    padded = np.concatenate([head, pts, tail])
+    return gaussian_filter1d(padded, sigma, axis=0, mode="nearest")[pad : pad + n]
+
+
 def tangents(pts, window=2):
     """Unit tangent at each point, from a centered difference."""
     pts = np.asarray(pts, dtype=float)

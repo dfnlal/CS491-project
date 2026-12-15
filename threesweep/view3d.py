@@ -12,6 +12,8 @@ import numpy as np
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QVector3D
 from PyQt6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
     QDoubleSpinBox,
     QGridLayout,
     QGroupBox,
@@ -19,13 +21,22 @@ from PyQt6.QtWidgets import (
     QLabel,
     QListWidget,
     QPushButton,
+    QSlider,
     QVBoxLayout,
     QWidget,
 )
 
 import pyqtgraph.opengl as gl
+from OpenGL import GL
 
-from .mesh import primitive_mesh, transform_vertices
+# Draw over the model in its own color (no depth test, normal blending).
+ON_TOP = {
+    GL.GL_DEPTH_TEST: False,
+    GL.GL_BLEND: True,
+    "glBlendFunc": (GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA),
+}
+
+from .gameready import LOD_LEVELS
 
 
 # Light from the front, above and to the right (pyqtgraph space, Z up,
@@ -61,6 +72,8 @@ class View3D(QWidget):
         self.model = model
         self.export_callback = export_callback
         self.items = []
+        self.collider_items = []
+        self.lod = 0
         self.origin = np.zeros(3)
         self.extent = 100.0
         self.image_rgb = None
@@ -101,6 +114,24 @@ class View3D(QWidget):
         reset.clicked.connect(self.reset_part)
         grid.addWidget(reset, 4, 0, 1, 4)
 
+        # hollow: open one end and leave walls and a floor of chosen thickness
+        self.hollow_box = QCheckBox("Hollow (e.g. inside of a cup)")
+        self.hollow_box.toggled.connect(self.set_hollow)
+        grid.addWidget(self.hollow_box, 5, 0, 1, 4)
+        self.wall_label = QLabel()
+        grid.addWidget(self.wall_label, 6, 0, 1, 2)
+        self.wall_slider = QSlider(Qt.Orientation.Horizontal)
+        self.wall_slider.setRange(3, 80)
+        self.wall_slider.setToolTip("Wall and floor thickness, as a percentage of the part's radius")
+        self.wall_slider.valueChanged.connect(self.set_wall)
+        grid.addWidget(self.wall_slider, 6, 2, 1, 2)
+        grid.addWidget(QLabel("Open end"), 7, 0, 1, 2)
+        self.open_box = QComboBox()
+        self.open_box.addItems(["Profile end", "Other end"])
+        self.open_box.setToolTip("Profile end: the end where you drew the first two strokes.")
+        self.open_box.currentIndexChanged.connect(self.set_open_end)
+        grid.addWidget(self.open_box, 7, 2, 1, 2)
+
         hint = QLabel(
             "Each part is edited on its own: for example, make a table top\n"
             "wider without touching the legs.\n\n"
@@ -112,10 +143,24 @@ class View3D(QWidget):
         home = QPushButton("Reset camera")
         home.clicked.connect(self.reset_camera)
 
+        game_box = QGroupBox("Game-ready")
+        game = QVBoxLayout(game_box)
+        self.lod_box = QComboBox()
+        self.lod_box.currentIndexChanged.connect(self.set_lod)
+        game.addWidget(QLabel("Detail level (LOD)"))
+        game.addWidget(self.lod_box)
+        self.collider_box = QCheckBox("Show colliders")
+        self.collider_box.toggled.connect(lambda _: self.draw_colliders())
+        game.addWidget(self.collider_box)
+        self.collider_label = QLabel()
+        self.collider_label.setStyleSheet("color: #888;")
+        game.addWidget(self.collider_label)
+
         side = QVBoxLayout()
         side.addWidget(QLabel("Parts"))
         side.addWidget(self.part_list, 1)
         side.addWidget(edit_box)
+        side.addWidget(game_box)
         side.addWidget(home)
         side.addWidget(export)
         side.addWidget(hint)
@@ -135,10 +180,12 @@ class View3D(QWidget):
         self.items = []
         if self.model.image is None or not self.model.results:
             self.part_list.clear()
+            self.draw_colliders()
             return
         self.image_rgb = self.model.image[..., ::-1]
-        meshes = self.model.part_meshes()
-        allv = np.concatenate([m.vertices for m in meshes])
+        self.update_lod_labels()
+        allv = np.concatenate([m.vertices for m in self.model.part_meshes(0)])
+        meshes = self.model.part_meshes(self.lod)
         lo, hi = allv.min(axis=0), allv.max(axis=0)
         self.origin = np.array([(lo[0] + hi[0]) / 2, lo[1], (lo[2] + hi[2]) / 2])
         self.extent = float((hi - lo).max())
@@ -158,7 +205,7 @@ class View3D(QWidget):
             self.view.addItem(item)
             self.items.append(item)
         # the selected part's axis, drawn on top
-        self.axis_line = gl.GLLinePlotItem(color=(1.0, 0.85, 0.2, 1.0), width=3, antialias=True, glOptions="additive")
+        self.axis_line = gl.GLLinePlotItem(color=(1.0, 0.85, 0.2, 1.0), width=3, antialias=True, glOptions=ON_TOP)
         self.view.addItem(self.axis_line)
         self.items.append(self.axis_line)
 
@@ -169,8 +216,46 @@ class View3D(QWidget):
         self.part_list.blockSignals(False)
         self.part_list.setCurrentRow(min(max(row, 0), len(meshes) - 1))
         self.select_part(self.part_list.currentRow())
+        self.draw_colliders()
         if reset_camera:
             self.reset_camera()
+
+    def update_lod_labels(self):
+        self.lod_box.blockSignals(True)
+        self.lod_box.clear()
+        for i, level in enumerate(LOD_LEVELS):
+            self.lod_box.addItem(f"{level.label} - {self.model.triangle_count(i):,} triangles")
+        self.lod_box.setCurrentIndex(self.lod)
+        self.lod_box.blockSignals(False)
+
+    def set_lod(self, index):
+        if index >= 0 and index != self.lod:
+            self.lod = index
+            self.refresh()
+
+    def draw_colliders(self):
+        for item in self.collider_items:
+            self.view.removeItem(item)
+        self.collider_items = []
+        if not self.collider_box.isChecked() or not self.model.results:
+            self.collider_label.setText("")
+            return
+        colliders = self.model.colliders()
+        kinds = [c.kind for c in colliders]
+        self.collider_label.setText(
+            f"{len(colliders)} colliders: {kinds.count('box')} box, {kinds.count('cylinder')} cylinder"
+        )
+        for c in colliders:
+            item = gl.GLMeshItem(
+                vertexes=to_display(c.vertices, self.origin),
+                faces=c.faces,
+                drawFaces=False,
+                drawEdges=True,
+                edgeColor=(0.3, 1.0, 0.45, 1.0),
+                glOptions=ON_TOP,
+            )
+            self.view.addItem(item)
+            self.collider_items.append(item)
 
     def reset_camera(self):
         # azimuth -90 puts the camera where the photo was taken from
@@ -187,6 +272,45 @@ class View3D(QWidget):
             spin.blockSignals(True)
             spin.setValue(getattr(spec, key)[col])
             spin.blockSignals(False)
+        for widget, value in (
+            (self.hollow_box, spec.hollow),
+            (self.wall_slider, round(spec.wall * 100)),
+            (self.open_box, 0 if spec.open_end == "start" else 1),
+        ):
+            widget.blockSignals(True)
+            if widget is self.hollow_box:
+                widget.setChecked(value)
+            elif widget is self.wall_slider:
+                widget.setValue(value)
+            else:
+                widget.setCurrentIndex(value)
+            widget.blockSignals(False)
+        self.update_hollow_widgets(spec)
+
+    def update_hollow_widgets(self, spec):
+        self.wall_label.setText(f"Wall thickness: {round(spec.wall * 100)}%")
+        self.wall_slider.setEnabled(spec.hollow)
+        self.open_box.setEnabled(spec.hollow)
+
+    def _edit_spec(self, **changes):
+        row = self.part_list.currentRow()
+        if not (0 <= row < len(self.model.specs)):
+            return
+        spec = self.model.specs[row]
+        for key, value in changes.items():
+            setattr(spec, key, value)
+        self.update_hollow_widgets(spec)
+        self.update_part(row)
+        self.update_lod_labels()
+
+    def set_hollow(self, on):
+        self._edit_spec(hollow=bool(on))
+
+    def set_wall(self, percent):
+        self._edit_spec(wall=percent / 100.0)
+
+    def set_open_end(self, index):
+        self._edit_spec(open_end="start" if index == 0 else "end")
 
     def edit(self, key, col, value):
         row = self.part_list.currentRow()
@@ -203,16 +327,15 @@ class View3D(QWidget):
             self.update_part(row)
 
     def update_part(self, row):
-        mesh = self.model.part_mesh(row)
+        mesh = self.model.part_mesh(row, self.lod)
         verts = to_display(mesh.vertices, self.origin)
         self.items[row].setMeshData(
             vertexes=verts, faces=mesh.faces, vertexColors=photo_colors(mesh, self.image_rgb, verts)
         )
         self.show_axis(row)
+        self.draw_colliders()
 
     def show_axis(self, row):
         """Draw the part's axis, moved along with the part's edits."""
-        result, spec = self.model.results[row], self.model.specs[row]
-        pivot = primitive_mesh(result)[0].mean(axis=0)  # same pivot as the part's mesh
-        centers = transform_vertices(result.centers, spec.translate, spec.rotate, spec.scale, pivot=pivot)
+        centers = self.model.place(self.model.results[row].centers, row)
         self.axis_line.setData(pos=to_display(centers, self.origin))

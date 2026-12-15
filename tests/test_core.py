@@ -99,6 +99,51 @@ def test_bent_pipe_follows_curve():
     assert len(res.centers) > 20
 
 
+def test_mug_handle_stays_flat_and_snug():
+    img, strokes, truth = synthetic.mug()
+    res = build(img, strokes)
+    # a fat first ellipse must not tilt the handle away from the photo plane
+    assert np.ptp(res.centers[:, 2]) < 0.05 * truth["handle_height"]
+    r = res.radii()
+    assert np.median(r) == pytest.approx(truth["radius"], rel=0.15)
+    assert r.max() < 1.35 * truth["radius"]
+
+
+def test_curved_axis_depth_follows_a_plane():
+    """With the drawn tilt kept, depth must depend on image position only
+    (a planar axis), not grow with the length of the stroke."""
+    img, strokes, truth = synthetic.mug()
+    res = build(img, strokes, flat_curves=False)
+    xy, z = res.centers[:, :2], res.centers[:, 2]
+    A = np.column_stack([xy, np.ones(len(xy))])
+    fit, *_ = np.linalg.lstsq(A, z, rcond=None)
+    assert np.abs(A @ fit - z).max() < 2.0
+
+
+def test_mug_handle_attaches_and_mug_stands_upright(tmp_path):
+    import cv2
+
+    from threesweep.model import Model, PartSpec
+
+    img, handle, _ = synthetic.mug()
+    cv2.imwrite(str(tmp_path / "mug.png"), img)
+    model = Model()
+    model.load_image(tmp_path / "mug.png")
+    body = PartSpec(kind="circle", s1=[120, 90], s2=[300, 90], s3=[210, 104], axis=[[210, 90], [210, 350]])
+    model.add_part(body)
+    model.add_part(PartSpec(kind="circle", s1=list(handle["s1"]), s2=list(handle["s2"]),
+                            s3=list(handle["s3"]), axis=[list(p) for p in handle["axis"]]))
+    body_r, handle_r = model.results
+    # the handle's ends sit at the depth of the body's axis, not in front of it
+    for end in (0, -1):
+        k = np.argmin(np.linalg.norm(body_r.centers[:, :2] - handle_r.centers[end, :2], axis=1))
+        assert handle_r.centers[end, 2] == pytest.approx(body_r.centers[k, 2], abs=3.0)
+    # after standing the model upright, the body's axis is vertical
+    axis = model.place(body_r.centers, 0)
+    a = normalize(axis[-1] - axis[0])
+    assert abs(a[1]) > 0.999
+
+
 def test_box_dimensions():
     img, strokes, truth = synthetic.box()
     res = build(img, strokes, radius_mode="constant", straight_axis=True)
