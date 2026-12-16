@@ -159,7 +159,16 @@ def photo_uv(vertices, image_size):
 BACK_MODES = ("repeat", "mirror")
 
 
-def back_to_front(vertices, result, mode="repeat"):
+def vertex_normals(vertices, faces):
+    a, b, c = (vertices[faces[:, i]] for i in range(3))
+    n = np.cross(b - a, c - a)
+    out = np.zeros_like(vertices)
+    for i in range(3):
+        np.add.at(out, faces[:, i], n)
+    return out / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-12)
+
+
+def back_to_front(vertices, result, mode="repeat", faces=None):
     """Where each vertex on the hidden back of a part takes its color from.
 
     The photo only shows the front. Each back vertex is moved onto the
@@ -169,6 +178,8 @@ def back_to_front(vertices, result, mode="repeat"):
         reads the right way round on the back too
       - "mirror": reflected through the plane of the axis and the line of
         sight, as in the paper (continuous at the outline, text reversed)
+    With `faces`, only vertices whose surface turns away from the camera
+    move, so an end cap that faces the camera keeps its own texture.
     """
     from scipy.spatial import cKDTree
 
@@ -183,6 +194,8 @@ def back_to_front(vertices, result, mode="repeat"):
     view /= np.maximum(np.linalg.norm(view, axis=1, keepdims=True), 1e-9)
     depth = np.einsum("ij,ij->i", side, view)
     back = depth < 0
+    if faces is not None:
+        back &= vertex_normals(v, faces)[:, 2] < 0
     if mode == "mirror":
         moved = v - 2.0 * depth[:, None] * view
     else:
@@ -205,7 +218,7 @@ def part_mesh(result, name, image_size, place=None, shape=None, slices=None, hol
     photo, so it stays attached when `place` (a function on vertex arrays,
     e.g. the user's 3D edits) moves the part afterwards."""
     v, f = primitive_mesh(result, shape, slices, hollow)
-    uv = photo_uv(back_to_front(v, result, back) if back else v, image_size)
+    uv = photo_uv(back_to_front(v, result, back, f) if back else v, image_size)
     if place is not None:
         v = place(v)
     return PartMesh(name=name, kind=result.kind, vertices=v, faces=f, uv=uv)

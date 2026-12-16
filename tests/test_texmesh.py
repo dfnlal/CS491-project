@@ -62,3 +62,16 @@ def test_back_takes_its_color_from_the_front_of_its_own_slice(tmp_path):
         side = moved - c - np.outer(np.einsum("ij,j->i", moved - c, a), a)
         view = np.array([0.0, 0.0, 1.0]) - a[2] * a
         assert (side @ view > -1e-6).all()  # all on the side the photo shows
+
+
+def test_a_cap_facing_the_camera_keeps_its_own_texture():
+    from threesweep.mesh import back_to_front
+
+    class Flat:
+        centers = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, -10.0]])
+        axes = np.array([[0.0, 0.0, -1.0], [0.0, 0.0, -1.0]])
+
+    phi = np.linspace(0, 2 * np.pi, 12, endpoint=False)
+    disc = np.vstack([[0.0, 0.0, 0.0], np.stack([np.cos(phi), np.sin(phi), np.zeros(12)], 1)])
+    fan = np.array([[0, 1 + i, 1 + (i + 1) % 12] for i in range(12)])
+    assert np.allclose(back_to_front(disc, Flat, "repeat", fan), disc)
