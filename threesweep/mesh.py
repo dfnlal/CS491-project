@@ -156,6 +156,42 @@ def photo_uv(vertices, image_size):
     return np.stack([p[:, 0] / w, 1.0 - p[:, 1] / h], axis=1)
 
 
+BACK_MODES = ("repeat", "mirror")
+
+
+def back_to_front(vertices, result, mode="repeat"):
+    """Where each vertex on the hidden back of a part takes its color from.
+
+    The photo only shows the front. Each back vertex is moved onto the
+    front of its own slice, so the texture stays at the same height along
+    the axis even when the part leans toward or away from the camera:
+      - "repeat": turned half a turn around the axis, so printed text
+        reads the right way round on the back too
+      - "mirror": reflected through the plane of the axis and the line of
+        sight, as in the paper (continuous at the outline, text reversed)
+    """
+    from scipy.spatial import cKDTree
+
+    v = np.asarray(vertices, dtype=float)
+    centers, axes = result.centers, result.axes
+    i = cKDTree(centers).query(v)[1]
+    c, a = centers[i], axes[i]
+    rel = v - c
+    along = np.einsum("ij,ij->i", rel, a)[:, None] * a
+    side = rel - along
+    view = np.array([0.0, 0.0, 1.0]) - a[:, 2:3] * a
+    view /= np.maximum(np.linalg.norm(view, axis=1, keepdims=True), 1e-9)
+    depth = np.einsum("ij,ij->i", side, view)
+    back = depth < 0
+    if mode == "mirror":
+        moved = v - 2.0 * depth[:, None] * view
+    else:
+        moved = c + along - side
+    out = v.copy()
+    out[back] = moved[back]
+    return out
+
+
 def transform_vertices(vertices, translate=(0, 0, 0), rotate=(0, 0, 0), scale=(1, 1, 1), pivot=None):
     """Scale, rotate (degrees, about X then Y then Z) and move points around
     a pivot, by default their own center."""
@@ -164,12 +200,12 @@ def transform_vertices(vertices, translate=(0, 0, 0), rotate=(0, 0, 0), scale=(1
     return local @ euler_matrix(*rotate).T + pivot + np.asarray(translate, dtype=float)
 
 
-def part_mesh(result, name, image_size, place=None, shape=None, slices=None, hollow=None):
+def part_mesh(result, name, image_size, place=None, shape=None, slices=None, hollow=None, back="repeat"):
     """Mesh of one part. The texture comes from where the part sits in the
     photo, so it stays attached when `place` (a function on vertex arrays,
     e.g. the user's 3D edits) moves the part afterwards."""
     v, f = primitive_mesh(result, shape, slices, hollow)
-    uv = photo_uv(v, image_size)
+    uv = photo_uv(back_to_front(v, result, back) if back else v, image_size)
     if place is not None:
         v = place(v)
     return PartMesh(name=name, kind=result.kind, vertices=v, faces=f, uv=uv)

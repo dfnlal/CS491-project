@@ -87,6 +87,7 @@ class Model:
         self.edge_map = None
         self.mask = None
         self.fill_texture = True
+        self.back_texture = "repeat"  # see mesh.back_to_front
         self.sensitivity = 1.0
         self.specs = []
         self.results = []
@@ -204,7 +205,7 @@ class Model:
         rot = self.level_rotation()
         return part_mesh(
             r, self.part_name(i), self.image_size, place=lambda v: self._place(v, i, rot),
-            hollow=self.specs[i].hollow_args(), **extra,
+            hollow=self.specs[i].hollow_args(), back=self.back_texture, **extra,
         )
 
     def _place(self, points, i, rot):
@@ -238,6 +239,7 @@ class Model:
             "image": image_ref,
             "sensitivity": self.sensitivity,
             "fill_texture": self.fill_texture,
+            "back_texture": self.back_texture,
             "parts": [s.to_dict() for s in self.specs],
         }
         if self.mask is not None:
@@ -252,6 +254,7 @@ class Model:
             image = path.parent / image
         self.load_image(image, data.get("sensitivity", 1.0))
         self.fill_texture = bool(data.get("fill_texture", True))
+        self.back_texture = data.get("back_texture", "repeat")
         if data.get("mask"):
             self.set_mask(mask_from_text(data["mask"]))
         self.specs = [PartSpec(**p) for p in data["parts"]]

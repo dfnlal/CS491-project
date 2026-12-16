@@ -37,25 +37,12 @@ ON_TOP = {
 }
 
 from .gameready import LOD_LEVELS
+from .texmesh import PhotoTexture, TexturedMesh
 
 
 # Light from the front, above and to the right (pyqtgraph space, Z up,
 # -Y toward where the photo was taken).
 LIGHT = np.array([0.35, -0.8, 0.5]) / np.linalg.norm([0.35, -0.8, 0.5])
-
-
-def photo_colors(part, image_rgb, display_vertices):
-    """Per-vertex colors: the photo's pixel under each vertex, with simple
-    lighting baked in (pyqtgraph's own shaded mode lights the side facing
-    the camera very dark)."""
-    h, w = image_rgb.shape[:2]
-    x = np.clip((part.uv[:, 0] * w).astype(int), 0, w - 1)
-    y = np.clip(((1.0 - part.uv[:, 1]) * h).astype(int), 0, h - 1)
-    rgb = image_rgb[y, x].astype(np.float32) / 255.0
-    normals = gl.MeshData(vertexes=display_vertices, faces=part.faces).vertexNormals()
-    light = 0.55 + 0.45 * np.clip(normals @ LIGHT, 0.0, 1.0)
-    rgb = np.clip(rgb * light[:, None], 0.0, 1.0)
-    return np.concatenate([rgb, np.ones((len(rgb), 1), np.float32)], axis=1)
 
 
 def to_display(vertices, origin):
@@ -76,7 +63,7 @@ class View3D(QWidget):
         self.lod = 0
         self.origin = np.zeros(3)
         self.extent = 100.0
-        self.image_rgb = None
+        self.photo = PhotoTexture()
 
         self.view = gl.GLViewWidget()
         self.view.setBackgroundColor("#1e1e1e")
@@ -182,7 +169,7 @@ class View3D(QWidget):
             self.part_list.clear()
             self.draw_colliders()
             return
-        self.image_rgb = self.model.texture_image()[..., ::-1]
+        self.photo.set_image(self.model.texture_image()[..., ::-1])
         self.update_lod_labels()
         allv = np.concatenate([m.vertices for m in self.model.part_meshes(0)])
         meshes = self.model.part_meshes(self.lod)
@@ -194,13 +181,8 @@ class View3D(QWidget):
 
         for mesh in meshes:
             verts = to_display(mesh.vertices, self.origin)
-            item = gl.GLMeshItem(
-                vertexes=verts,
-                faces=mesh.faces,
-                vertexColors=photo_colors(mesh, self.image_rgb, verts),
-                smooth=mesh.kind == "circle",
-                shader=None,
-                glOptions="opaque",
+            item = TexturedMesh(
+                self.photo, LIGHT, vertexes=verts, faces=mesh.faces, uv=mesh.uv, smooth=mesh.kind == "circle"
             )
             self.view.addItem(item)
             self.items.append(item)
@@ -329,9 +311,7 @@ class View3D(QWidget):
     def update_part(self, row):
         mesh = self.model.part_mesh(row, self.lod)
         verts = to_display(mesh.vertices, self.origin)
-        self.items[row].setMeshData(
-            vertexes=verts, faces=mesh.faces, vertexColors=photo_colors(mesh, self.image_rgb, verts)
-        )
+        self.items[row].setMeshData(vertexes=verts, faces=mesh.faces, uv=mesh.uv, smooth=mesh.kind == "circle")
         self.show_axis(row)
         self.draw_colliders()
 

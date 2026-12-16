@@ -98,6 +98,12 @@ seçimi (AI) kabul edildiyse nesnenin ne olduğunu o sınır belirler, yoksa par
 **View > Fill background in texture** ile kapatılırsa fotoğrafın orijinal hali kullanılır.
 Seçim proje dosyasına kaydedilir.
 
+Parçanın arka yüzü fotoğrafta görünmez; her dilimin arka yarısı aynı dilimin ön yarısından renk
+alır, böylece eğik parçalarda da desen ve yazılar aynı yükseklikte kalır. Varsayılan olarak ön yüz
+arkada tekrarlanır ve yazılar düz okunur; **View > Mirror texture on the back** ile makaledeki
+gibi aynalanır (yanlarda dikiş görünmez, yazılar ters okunur). 3D pencere dokuyu piksel piksel
+çizer, bu yüzden yazılar fotoğraftaki kadar nettir.
+
 ### 3D görünüm ve düzenleme
 
 **Show 3D** (`Ctrl+3`) modeli ayrı bir pencerede gösterir. Listeden bir parça seçip

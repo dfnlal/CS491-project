@@ -452,6 +452,15 @@ class MainWindow(QMainWindow):
         )
         self.fill_act.toggled.connect(self.toggle_fill)
         view_menu.addAction(self.fill_act)
+        self.mirror_act = QAction("Mirror texture on the back", self)
+        self.mirror_act.setCheckable(True)
+        self.mirror_act.setToolTip(
+            "The back of a part is not in the photo, so it copies the front.\n"
+            "Off: the front is repeated, so text reads the right way round.\n"
+            "On: the front is mirrored, which hides the seam at the sides."
+        )
+        self.mirror_act.toggled.connect(self.toggle_mirror)
+        view_menu.addAction(self.mirror_act)
 
     def _build_toolbar(self):
         tb = QToolBar("Tools")
@@ -787,6 +796,7 @@ class MainWindow(QMainWindow):
         self.drop_suggestion()
         self.sens_slider.setValue(round(self.model.sensitivity * 10))
         self.fill_act.setChecked(self.model.fill_texture)
+        self.mirror_act.setChecked(self.model.back_texture == "mirror")
         self.canvas.set_image(self.model.image)
         self.parts_changed()
 
@@ -810,6 +820,10 @@ class MainWindow(QMainWindow):
         self.canvas.reset_stroke()
         if self.model.image is not None:
             self.parts_changed()
+
+    def toggle_mirror(self, on):
+        self.model.back_texture = "mirror" if on else "repeat"
+        self.parts_changed()
 
     def toggle_fill(self, on):
         self.model.fill_texture = on
