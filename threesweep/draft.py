@@ -37,6 +37,9 @@ class ProposedPart:
     size_override: str = "auto"  # auto, free, constant, linear
     edited: bool = False  # artist moved a handle or drew the strokes; do not re-rank
     prev_status: str = ""  # status to restore when the part is included again
+    parent: str = ""  # id of the part this one attaches to
+    locked: bool = False
+    depth_offset: float = 0.0
 
     @property
     def chosen_candidate(self):
@@ -64,6 +67,8 @@ def part_caption(part, number):
         shape += " · review"
     elif part.status == "unresolved":
         shape += " · unresolved"
+    if part.locked:
+        shape += " · locked"
     return f"Part {number} · {shape}"
 
 
@@ -96,7 +101,9 @@ class Draft:
         ids = [p.id for p in parts]
         for part, region in zip(parts, proposals.regions):
             part.contacts = [ids[j] for j in region.contacts if j < len(ids)]
-        return cls(parts, proposals.message)
+        draft = cls(parts, proposals.message)
+        draft.assign_parents()
+        return draft
 
     def attachment_order(self):
         """Largest first; then parts that touch an already chosen part."""
@@ -118,7 +125,7 @@ class Draft:
         """Fit one part. Other parts' pixels are not counted against it."""
         others = [p.mask for p in self.parts if p is not part]
         exclude = np.any(others, axis=0) if others else None
-        fit = fit_part(part.mask, edge_map, exclude)
+        fit = fit_part(part.mask, edge_map, exclude, others=others)
         part.candidates = fit.candidates
         part.fitted = True
         part.edited = False
@@ -186,13 +193,14 @@ class Draft:
 
     def rebuild(self, part, edge_map):
         """Rebuild the chosen candidate after a handle move. Leaves other parts alone."""
+        if part.locked:
+            return False
         cand = part.chosen_candidate
         if cand is None:
             return False
         try:
             cand.result = build_primitive(
-                cand.kind, cand.s1, cand.s2, cand.s3, cand.axis, edge_map,
-                SweepOptions(straight_axis=cand.straight_axis, radius_mode=cand.radius_mode),
+                cand.kind, cand.s1, cand.s2, cand.s3, cand.axis, edge_map, cand.options(),
             )
         except ValueError:
             return False
@@ -232,6 +240,17 @@ class Draft:
                 return True
         return False
 
+    def assign_parents(self):
+        """A part attaches to the largest part it touches that was placed before it."""
+        for part in self.parts:
+            part.parent = ""
+        placed = []
+        for part in self.attachment_order():
+            choices = [p for p in placed if p.id in part.contacts]
+            if choices:
+                part.parent = max(choices, key=lambda p: int(p.mask.sum())).id
+            placed.append(part)
+
     def alternative(self, part):
         """For a review part, the best candidate of another shape, or None."""
         chosen = part.chosen_candidate
@@ -246,6 +265,7 @@ class Draft:
         candidate itself stays as fitted.
         """
         results, ids = [], []
+        shown = {}
         for part in self.attachment_order():
             if part.status == "excluded":
                 continue
@@ -253,10 +273,14 @@ class Draft:
             if cand is None or cand.result is None:
                 continue
             result = copy.deepcopy(cand.result)
-            attach_depth(result, results)
+            parent = shown.get(part.parent) if part.parent else None
+            attach_depth(result, results, parent=parent)
+            if part.depth_offset:
+                result.centers[:, 2] += float(part.depth_offset)
             results.append(result)
             ids.append(part.id)
-        self.shown = dict(zip(ids, results))
+            shown[part.id] = result
+        self.shown = shown
         return results, ids
 
     def accept(self, model, only_id=None):
@@ -283,6 +307,9 @@ class Draft:
                 source="proposed",
                 color=part.color,
                 mask=mask_to_text(part.mask),
+                parent=part.parent,
+                locked=part.locked,
+                depth_offset=part.depth_offset,
             )
             try:
                 model.add_part(spec, record=False)
@@ -396,6 +423,7 @@ def refresh_contacts(draft, min_contact=3):
             if int(np.count_nonzero(grown & b.mask)) >= min_contact:
                 a.contacts.append(b.id)
                 b.contacts.append(a.id)
+    draft.assign_parents()
 
 
 def axis_handles(cand, count=6):

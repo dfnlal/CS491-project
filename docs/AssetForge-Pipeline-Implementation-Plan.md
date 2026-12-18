@@ -9,12 +9,13 @@ Implementation plan for [AssetForge-3-Sweep-Pipeline.md](AssetForge-3-Sweep-Pipe
 - [x] Phase 3: Part proposals, done 2026-12-18
 - [x] Phase 4: Draft in the app (first visible milestone), done 2026-12-18
 - [x] Phase 5: Review and correction, done 2026-12-18
-- [ ] Phase 6: Assemblies (curved axes, joins, selective rebuild, locks)
+- [x] Phase 6: Assemblies (curved axes, joins, selective rebuild, locks), done 2026-12-18
+- [ ] Phase 6b: Pinned join drag
 - [ ] Phase 7: Relations (FR18) and surface anchors
 
 ## Why one plan with seven phases
 
-The stages share one data model (part IDs, part masks, candidates). Splitting into separate plans would duplicate those decisions. Instead each phase below is a self-contained step that leaves the test suite green and can be reviewed and committed by a team member on `pipeline-search-implementation` (AI agents do not commit, per the agent rules). The app gains visible automatic 3D generation at Phase 4; later phases widen what it can handle.
+The stages share one data model (part IDs, part masks, candidates). Splitting into separate plans would duplicate those decisions. Instead each phase below is a self-contained step that leaves the test suite green and can be reviewed and committed by a team member on `pipeline-search-implementation` (AI agents do not commit, per the agent rules). The app gains visible automatic 3D generation at Phase 4; later phases widen what it can handle. Phase 6b sits between 6 and 7: it finishes join editing before relations are added.
 
 ## Checkpoint after every phase
 
@@ -272,7 +273,7 @@ Goal: the mug case: a straight body and a curved handle in the first draft.
 - **Joins**: contacts become `parent` ids on accept, and `attach_depth` attaches to the parent instead of every earlier part.
 - **Selective rebuild**: `Model.rebuild(changed_ids)` rebuilds the changed parts and their dependants (parent chain) only.
 - **Locks**: a locked part is never rebuilt or moved; its children adapt to it.
-- **Join drag**: drag a handle endpoint onto the body in the image, or in depth in the side view; stored as a per-part depth offset.
+- **Join drag**: drag a handle endpoint onto the body in the image, or in depth in the side view; stored as a per-part depth offset. Pinning one join and reshaping the curve while the other join stays on the parent is Phase 6b.
 
 Gate: `mug_parts` proposes a straight round body and a curved round handle; moving one handle join while the body is locked leaves the body's vertices unchanged and the handle reattached.
 
@@ -293,6 +294,38 @@ Propose curved parts and joins, rebuild only what changed
 - Touching parts become joins; a part attaches to its parent
 - Editing a part rebuilds only it and the parts attached to it
 - Locked parts stay fixed while their children adapt
+```
+
+## Phase 6b: Pinned join drag
+
+Goal: when one end of a curved part already meets its parent, the artist can pin that end and drag the other. The pinned end stays on the parent. The curve between them reshapes. The parent does not move. This is the same rule for every two-ended attachment, not only a mug handle.
+
+It comes after Phase 6 and before Phase 7. Phase 6 already proposes the curved part, the parent link and the lock. Phase 7 stores surface anchors and solves relations such as parallel legs. Those anchors should sit on joins the artist can already pin.
+
+- **A join** is an endpoint of a part whose region touches another part. The smaller part is the child. The larger one is the parent. A mug handle has two joins on the cup. A spout has one. A bent pipe with no neighbor has none.
+- **Pin.** Click a child endpoint that touches the parent. That end is pinned to the parent surface, in the photo and in depth. The parent stays locked.
+- **Drag the other end.** With one end pinned, dragging the other end moves only the child. The pinned end stays on the parent. Axis points between the two ends move with a smooth falloff, so the sweep stays a curve and does not kink at the dragged end. The profile stays at the start join, as 3-Sweep expects for a handle.
+- **One join or two.** One join: pin it and drag the free end. Two joins: pin one and drag the other. If both ends are pinned, dragging the middle of the axis changes the bend and leaves both joins on the parent.
+- **Side view.** The same pin works in depth. Drag a pinned end forward or back. The other pinned end stays on the parent. Only the child moves.
+- **Save.** The edited axis, which ends are pinned, the parent link and the lock are kept in the project.
+
+Gate: on `mug_parts`, pin the lower handle end and drag the upper end along the cup. The lower end stays on the cup and the cup's vertices do not change. On `synthetic_bent_pipe`, there is no parent, so there is no join to pin and the pipe stays one curved part.
+
+**Checkpoint (stop here).** How to check in the app:
+1. `python main.py samples/mug_parts.png`, Suggest parts (AI).
+2. Select the handle. Click the lower yellow end to pin it. The cup does not move.
+3. Drag the upper end to another spot on the cup: the lower end stays put, the handle curve follows, and the cup does not move.
+4. In the side view, drag one handle end in depth: the other pinned end stays on the cup, and only the handle moves.
+5. `python main.py samples/synthetic_bent_pipe.png`, Suggest parts (AI). The pipe has no join to pin.
+6. Accept, save and reopen: the pinned ends and the parent link are kept.
+
+Suggested commit message:
+```
+Let the artist pin one join and drag the other
+
+- A pinned end stays on its parent while the other end is dragged
+- The axis between the ends reshapes smoothly and the parent stays fixed
+- The same rule covers one-join and two-join parts, not only a mug handle
 ```
 
 ## Phase 7: Relations (FR18) and surface anchors

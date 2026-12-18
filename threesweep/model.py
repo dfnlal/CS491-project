@@ -70,6 +70,7 @@ class PartSpec:
     mask: str = ""  # the part's image region (mask_to_text), "" for drawn parts
     parent: str = ""  # id of the part it is attached to
     locked: bool = False
+    depth_offset: float = 0.0  # extra depth after attachment, from a side-view drag
 
     @classmethod
     def from_dict(cls, data):
@@ -147,7 +148,7 @@ class Model:
         """Build and attach a new part. record=False when the caller has
         already saved an undo step, e.g. for several parts added at once."""
         result = self.build(spec)
-        attach_depth(result, self.results)
+        self._attach(spec, result, {s.id: r for s, r in zip(self.specs, self.results)}, self.results)
         if record:
             self.checkpoint()
         if spec.color < 0:
@@ -168,14 +169,17 @@ class Model:
         i = self.index_of(part_id)
         if i is None:
             return "no such part"
+        if self.specs[i].locked:
+            return "this part is locked"
         try:
             self.build(spec)
         except ValueError as err:
             return str(err)
         self.checkpoint()
         spec.id = part_id
+        spec.locked = self.specs[i].locked
         self.specs = self.specs[:i] + [spec] + self.specs[i + 1:]
-        self.rebuild()
+        self.rebuild([part_id])
         return None
 
     # --- undo --------------------------------------------------------------
@@ -243,16 +247,25 @@ class Model:
             self.checkpoint()
         self.specs, self.results = [], []
 
-    def rebuild(self):
-        """Rebuild every part, e.g. after the edges changed.
+    def rebuild(self, changed_ids=None):
+        """Rebuild parts, e.g. after the edges changed.
 
-        A part that cannot be built any more keeps its previous shape and
-        is listed in `failed`. Only a part that never had a shape (e.g. from
-        a damaged project file) is dropped.
+        changed_ids: rebuild only those parts and the parts attached to
+        them. None rebuilds every unlocked part. A locked part keeps its
+        previous shape. A part that cannot be built any more keeps its
+        previous shape and is listed in `failed`. Only a part that never
+        had a shape (e.g. from a damaged project file) is dropped.
         """
         previous = {s.id: r for s, r in zip(self.specs, self.results)}
-        keep_specs, keep_results, self.failed = [], [], []
-        for spec in self.specs:
+        need = None if changed_ids is None else self._with_dependants(changed_ids)
+        built, self.failed = {}, []
+        for spec in self._parent_first():
+            keep = spec.id in previous and (
+                spec.locked or (need is not None and spec.id not in need)
+            )
+            if keep:
+                built[spec.id] = previous[spec.id]
+                continue
             try:
                 result = self.build(spec)
             except ValueError:
@@ -261,10 +274,42 @@ class Model:
                 if result is None:
                     continue
             else:
-                attach_depth(result, keep_results)
-            keep_specs.append(spec)
-            keep_results.append(result)
-        self.specs, self.results = keep_specs, keep_results
+                earlier = [built[s.id] for s in self.specs if s.id in built]
+                self._attach(spec, result, built, earlier)
+            built[spec.id] = result
+        self.specs = [s for s in self.specs if s.id in built]
+        self.results = [built[s.id] for s in self.specs]
+
+    def _attach(self, spec, result, built, earlier):
+        parent = built.get(spec.parent) if spec.parent else None
+        attach_depth(result, earlier, parent=parent)
+        if spec.depth_offset:
+            result.centers[:, 2] += float(spec.depth_offset)
+
+    def _with_dependants(self, changed_ids):
+        need = set(changed_ids)
+        grew = True
+        while grew:
+            grew = False
+            for spec in self.specs:
+                if spec.parent in need and spec.id not in need:
+                    need.add(spec.id)
+                    grew = True
+        return need
+
+    def _parent_first(self):
+        remaining = list(self.specs)
+        ordered, placed = [], set()
+        ids = {s.id for s in self.specs}
+        while remaining:
+            ready = [s for s in remaining if not s.parent or s.parent in placed or s.parent not in ids]
+            if not ready:
+                ready = list(remaining)
+            for spec in ready:
+                ordered.append(spec)
+                placed.add(spec.id)
+                remaining.remove(spec)
+        return ordered
 
     def texture_image(self):
         """The photo as used for the texture: background near the parts
@@ -352,7 +397,7 @@ class Model:
         self.rebuild()
 
 
-def attach_depth(result, others):
+def attach_depth(result, others, parent=None):
     """Move a new part in depth so the ends that touch earlier parts sit on
     their axes, e.g. a mug handle on the mug's body.
 
@@ -360,13 +405,14 @@ def attach_depth(result, others):
     with a single photo, each part's depth is otherwise only known up to an
     offset, so touching parts would float in front of or behind each other.
     """
-    if not others:
+    pool = [parent] if parent is not None else list(others)
+    if not pool:
         return
     contacts = {}  # end index -> (distance, other part, slice index on it)
     own_r = result.radii()
     for end in (0, len(result.centers) - 1):
         p = result.centers[end, :2]
-        for j, other in enumerate(others):
+        for j, other in enumerate(pool):
             d = np.linalg.norm(other.centers[:, :2] - p, axis=1)
             k = int(np.argmin(d))
             if d[k] <= 1.1 * other.radii()[k] + 2.0 * own_r[end] + 5.0 and (end not in contacts or d[k] < contacts[end][0]):
@@ -376,12 +422,12 @@ def attach_depth(result, others):
 
     def target(end):
         _, j, k = contacts[end]
-        return others[j].centers[k, 2]
+        return pool[j].centers[k, 2]
 
     c = result.centers
     first, last = 0, len(c) - 1
     span = c[last, :2] - c[first, :2]
-    if len(contacts) == 2 and span @ span > 1.0 and _spans_two_spots(result, others, contacts[first], contacts[last]):
+    if len(contacts) == 2 and span @ span > 1.0 and _spans_two_spots(result, pool, contacts[first], contacts[last]):
         # Both ends touch, at different places: tilt the part's plane
         # (depth linear in image position) so each end lands on its own spot.
         a = target(first) - c[first, 2]

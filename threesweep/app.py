@@ -924,7 +924,7 @@ class MainWindow(QMainWindow):
         self.select_status.setText(f" Fitting part {done} of {len(self.draft.parts)}...")
         others = [p.mask for p in self.draft.parts if p is not part]
         exclude = np.any(others, axis=0) if others else None
-        job = BackgroundJob(job_id, fit_part, part.mask, self.model.edge_map, exclude)
+        job = BackgroundJob(job_id, fit_part, part.mask, self.model.edge_map, exclude, None, others)
         job.signals.done.connect(self.draft_fit_ready)
         job.signals.failed.connect(self.draft_fit_failed)
         self.jobs[job_id] = job.signals
@@ -1025,7 +1025,7 @@ class MainWindow(QMainWindow):
         if self.draft_tool == "add_part":
             self.add_draft_part_at(p)
             return True
-        handle = self._handle_at(part, p) if part is not None else None
+        handle = self._handle_at(part, p) if part is not None and not part.locked else None
         if handle is not None:
             self._drag_handle = handle
             return True
@@ -1098,13 +1098,45 @@ class MainWindow(QMainWindow):
                     ends += p - handles[i]
                 cand.axis = [tuple(ends[0]), tuple(ends[-1])]
             else:
-                handles[i] = p
-                cand.axis = [tuple(q) for q in handles]
+                axis = [np.asarray(q, float) for q in cand.axis]
+                j = int(np.argmin([np.linalg.norm(q - handles[i]) for q in axis]))
+                delta = np.asarray(p, float) - axis[j]
+                if i == 0 or j == 0:
+                    axis[0] = axis[0] + delta
+                    self._shift_profile(cand, delta)
+                elif i == len(handles) - 1 or j == len(axis) - 1:
+                    axis[-1] = axis[-1] + delta
+                else:
+                    for k in range(len(axis)):
+                        weight = max(0.0, 1.0 - abs(k - j) / 4.0)
+                        axis[k] = axis[k] + weight * delta
+                cand.axis = [tuple(q) for q in axis]
         if self.draft.rebuild(part, self.part_edges(part)):
             self.draft.preview_results()
             self.canvas.update()
             if self.draft_view is not None and self.draft_view.isVisible():
                 self.draft_view.refresh()
+
+    def _shift_profile(self, cand, delta):
+        cand.s1 = tuple(np.asarray(cand.s1, float) + delta)
+        cand.s2 = tuple(np.asarray(cand.s2, float) + delta)
+        cand.s3 = tuple(np.asarray(cand.s3, float) + delta)
+
+    def toggle_draft_lock(self):
+        part = self.selected_draft_part()
+        if part is None:
+            return
+        part.locked = not part.locked
+        self._draft_changed()
+
+    def nudge_draft_depth(self, part_id, delta):
+        """Move one draft part in depth. A locked part stays put."""
+        part = self.draft.part(part_id) if self.draft else None
+        if part is None or part.locked:
+            return
+        part.depth_offset += float(delta)
+        self.draft.preview_results()
+        self._draft_changed()
 
     def _paint_now(self):
         part = self.selected_draft_part()

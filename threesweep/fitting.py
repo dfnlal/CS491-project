@@ -27,9 +27,9 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .geometry import normalize, perp
+from .geometry import normalize, perp, resample_polyline, smooth_polyline
 from .scoring import distance_to, outline, rank
-from .sweep import SweepOptions, build_primitive
+from .sweep import SweepOptions, build_primitive, total_turning
 
 STEP = 5  # px between cross-lines along the axis (the sweep's slice spacing)
 RIM_SAMPLES = 72
@@ -42,6 +42,10 @@ LINEAR_RMS = 0.03  # line-fit error / median width under which "linear" is offer
 BOX_PARALLEL = 12.0  # degrees by which opposite sides of a box outline may differ
 FACE_CONTRAST = 1.5  # the visible end face's inner edges must be this much stronger
 MIN_AREA = 50  # px; smaller regions are not fitted
+CURVE_TURN = 45.0  # degrees of total turning before an axis counts as curved
+CURVE_IF_IOU = 0.9  # a straight fit this good does not need a curved reading
+JOIN_REACH = 4  # px a skeleton tip may sit from another part and still be a join
+PROFILE_ALONG = 0.6  # s3 sits this many radii along the tangent from the join
 
 
 @dataclass
@@ -53,6 +57,7 @@ class Candidate:
     axis: list  # image points
     straight_axis: bool = True
     radius_mode: str = "free"
+    flat_curves: bool = True
     result: object = None  # SweepResult, once built
     metrics: dict = field(default_factory=dict)
     score: float = float("-inf")
@@ -63,7 +68,11 @@ class Candidate:
         return f"{shape} · {axis} · {self.radius_mode} size"
 
     def options(self):
-        return SweepOptions(straight_axis=self.straight_axis, radius_mode=self.radius_mode)
+        return SweepOptions(
+            straight_axis=self.straight_axis,
+            radius_mode=self.radius_mode,
+            flat_curves=self.flat_curves,
+        )
 
     def spec_fields(self):
         """Keyword arguments for a PartSpec."""
@@ -75,6 +84,7 @@ class Candidate:
             "axis": [[float(x), float(y)] for x, y in self.axis],
             "straight_axis": self.straight_axis,
             "radius_mode": self.radius_mode,
+            "flat_curves": self.flat_curves,
         }
 
 
@@ -88,11 +98,13 @@ class Fit:
         return self.candidates[0] if self.candidates else None
 
 
-def fit_part(mask, edge_map, exclude=None, weights=None):
+def fit_part(mask, edge_map, exclude=None, weights=None, others=None):
     """Ranked candidates for the part covering `mask` (bool image).
 
     exclude: pixels of other parts in front of this one; the part may
     continue behind them, so covering them is not counted against it.
+    others: masks of the other parts, so a curved tip that touches one
+    can start its profile at that join.
     """
     mask = np.asarray(mask, bool)
     candidates = []
@@ -106,6 +118,15 @@ def fit_part(mask, edge_map, exclude=None, weights=None):
         except ValueError:
             c.result = None
     ranked, status = rank(candidates, mask, exclude, weights, edge_map.fine_edges())
+    # A handle or a bent pipe is a poor straight fit. A can or a bottle is not.
+    if mask.sum() >= MIN_AREA and (not ranked or ranked[0].metrics["iou"] < CURVE_IF_IOU):
+        curved = curved_candidates(mask, others)
+        for c in curved:
+            try:
+                c.result = build_primitive(c.kind, c.s1, c.s2, c.s3, c.axis, edge_map, c.options())
+            except ValueError:
+                c.result = None
+        ranked, status = rank(list(ranked) + curved, mask, exclude, weights, edge_map.fine_edges())
     return Fit(ranked, status)
 
 
@@ -469,3 +490,194 @@ def box_candidates(mask, edge_map):
     axis = [tuple(mid), tuple(mid + along)]
     # A box is the same size all along its axis.
     return [Candidate("rect", tuple(a), tuple(b), tuple(c), axis, True, mode) for mode in ("constant", "free")]
+
+
+# --- curved parts -------------------------------------------------------------
+
+
+def zhang_suen(mask):
+    """Skeleton of a binary region (Zhang-Suen thinning), True on the axis."""
+    img = np.pad(np.asarray(mask, np.uint8), 1)
+    changed = True
+    while changed:
+        changed = False
+        for step in (0, 1):
+            p2 = img[:-2, 1:-1]
+            p3 = img[:-2, 2:]
+            p4 = img[1:-1, 2:]
+            p5 = img[2:, 2:]
+            p6 = img[2:, 1:-1]
+            p7 = img[2:, :-2]
+            p8 = img[1:-1, :-2]
+            p9 = img[:-2, :-2]
+            center = img[1:-1, 1:-1]
+            neighbors = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9
+            transitions = (
+                ((p2 == 0) & (p3 == 1)).astype(np.uint8)
+                + ((p3 == 0) & (p4 == 1))
+                + ((p4 == 0) & (p5 == 1))
+                + ((p5 == 0) & (p6 == 1))
+                + ((p6 == 0) & (p7 == 1))
+                + ((p7 == 0) & (p8 == 1))
+                + ((p8 == 0) & (p9 == 1))
+                + ((p9 == 0) & (p2 == 1))
+            )
+            if step == 0:
+                kill = (center == 1) & (neighbors >= 2) & (neighbors <= 6) & (transitions == 1)
+                kill &= (p2 * p4 * p6 == 0) & (p4 * p6 * p8 == 0)
+            else:
+                kill = (center == 1) & (neighbors >= 2) & (neighbors <= 6) & (transitions == 1)
+                kill &= (p2 * p4 * p8 == 0) & (p2 * p6 * p8 == 0)
+            if kill.any():
+                center[kill] = 0
+                changed = True
+    return img[1:-1, 1:-1] > 0
+
+
+def skeleton_path(skel):
+    """Longest path through an 8-connected skeleton, as (x, y) points."""
+    ys, xs = np.nonzero(skel)
+    if len(xs) < 2:
+        return None
+    pixels = set(zip(xs.tolist(), ys.tolist()))
+
+    def nbrs(p):
+        x, y = p
+        found = []
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dx == 0 and dy == 0:
+                    continue
+                q = (x + dx, y + dy)
+                if q in pixels:
+                    found.append(q)
+        return found
+
+    def farthest(src):
+        prev = {src: None}
+        order = [src]
+        for p in order:
+            for q in nbrs(p):
+                if q not in prev:
+                    prev[q] = p
+                    order.append(q)
+        return order[-1], prev
+
+    ends = [p for p in pixels if len(nbrs(p)) == 1]
+    start = ends[0] if ends else next(iter(pixels))
+    far, _ = farthest(start)
+    other, prev = farthest(far)
+    path = []
+    node = other
+    while node is not None:
+        path.append(node)
+        node = prev[node]
+    return np.array(path, float)
+
+
+def _tip_radius(tip, dt):
+    h, w = dt.shape
+    x, y = int(round(tip[0])), int(round(tip[1]))
+    if 0 <= x < w and 0 <= y < h and dt[y, x] >= 1.5:
+        return float(dt[y, x])
+    return float(dt.max()) if dt.size else 0.0
+
+
+def _tip_joins(tip, others, radius):
+    """A skeleton tip is a join when it sits within about one radius of another part.
+
+    Thinning stops near the middle of a tube end, so the tip itself is
+    often a radius short of the part it meets.
+    """
+    if not others:
+        return False
+    reach = int(np.ceil(radius + JOIN_REACH))
+    x, y = int(round(tip[0])), int(round(tip[1]))
+    for mask in others:
+        h, w = mask.shape
+        y0, y1 = max(0, y - reach), min(h, y + reach + 1)
+        x0, x1 = max(0, x - reach), min(w, x + reach + 1)
+        if y0 < y1 and x0 < x1 and mask[y0:y1, x0:x1].any():
+            return True
+    return False
+
+
+def _extend_tip(path, mask, others, at_start, radius):
+    """Carry a skeleton end out to the rim of the region, or to the part it joins.
+
+    The medial axis ends about one radius before a tube's tip, which would
+    otherwise leave a gap between a handle and the body.
+    """
+    tip = np.asarray(path[0] if at_start else path[-1], float)
+    inward_pt = path[min(4, len(path) - 1)] if at_start else path[max(0, len(path) - 5)]
+    inward = np.asarray(inward_pt, float) - tip
+    if np.linalg.norm(inward) < 1e-6:
+        return tip
+    outward = -normalize(inward)
+    h, w = mask.shape
+    last = tip.copy()
+    limit = int(np.ceil(radius * 2.5 + JOIN_REACH))
+    for step in range(1, limit + 1):
+        point = tip + outward * step
+        x, y = int(round(point[0])), int(round(point[1]))
+        if not (0 <= x < w and 0 <= y < h):
+            break
+        if others and any(other[y, x] for other in others):
+            return point
+        if mask[y, x]:
+            last = point
+        else:
+            break
+    return last
+
+
+def curved_candidates(mask, others=None):
+    """Round candidates whose axis follows the region's skeleton.
+
+    A straight skeleton is left to `round_candidates`. The profile starts
+    at a tip that touches another part, when there is one.
+    """
+    path = skeleton_path(zhang_suen(mask))
+    if path is None or len(path) < 4:
+        return []
+    path = resample_polyline(smooth_polyline(path, 2.0), 4.0)
+    path = smooth_polyline(path, 2.0)
+    if len(path) < 4 or total_turning(path) <= np.radians(CURVE_TURN):
+        return []
+    dt = cv2.distanceTransform(np.pad(mask.astype(np.uint8), 1), cv2.DIST_L2, 5)[1:-1, 1:-1]
+    start_r = _tip_radius(path[0], dt)
+    end_r = _tip_radius(path[-1], dt)
+    start_join = _tip_joins(path[0], others, start_r)
+    end_join = _tip_joins(path[-1], others, end_r)
+    path = path.copy()
+    path[0] = _extend_tip(path, mask, others, True, start_r)
+    path[-1] = _extend_tip(path, mask, others, False, end_r)
+    if end_join and not start_join:
+        path = path[::-1]
+        start_r, end_r = end_r, start_r
+    tip = path[0]
+    inward = path[min(3, len(path) - 1)] - tip
+    if np.linalg.norm(inward) < 1e-6:
+        return []
+    tangent = normalize(inward)
+    across = perp(tangent)
+    h, w = mask.shape
+    radius = start_r if start_r >= 1.5 else float(dt[mask].max()) if mask.any() else 0.0
+    if radius < 1.5:
+        return []
+    s1 = tip + radius * across
+    s2 = tip - radius * across
+    s3 = tip + PROFILE_ALONG * radius * tangent
+    widths = []
+    for px, py in path[::5]:
+        ix, iy = int(round(px)), int(round(py))
+        if 0 <= ix < w and 0 <= iy < h:
+            widths.append(2.0 * float(dt[iy, ix]))
+    axis = [tuple(p) for p in path]
+    out = []
+    for mode in size_modes(widths or [2.0 * radius]):
+        out.append(Candidate(
+            "circle", tuple(s1), tuple(s2), tuple(s3), axis,
+            straight_axis=False, radius_mode=mode, flat_curves=True,
+        ))
+    return out

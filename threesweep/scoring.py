@@ -30,6 +30,7 @@ class ScoreWeights:
     complexity: float = 0.03  # 0 for a straight, constant-size part, 1 for curved and free
     review_margin: float = 0.03  # a runner-up of another shape this close needs a look
     min_iou: float = 0.6  # below this, nothing fits: the part is unresolved
+    score_slack: float = 0.005  # scores this close: keep the higher IoU
 
 
 def rasterize(result, shape):
@@ -164,6 +165,11 @@ def rank(candidates, mask, exclude=None, weights=None, edges=None):
         c.metrics = metrics(c.result, mask, exclude, c.straight_axis, c.radius_mode, inner)
         c.score = score(c.metrics, weights)
     built.sort(key=lambda c: c.score, reverse=True)
+    if built:
+        top = built[0].score
+        close = [c for c in built if top - c.score <= weights.score_slack]
+        close.sort(key=lambda c: c.metrics["iou"], reverse=True)
+        built = close + [c for c in built if top - c.score > weights.score_slack]
     if not built or built[0].metrics["iou"] < weights.min_iou:
         return built, "unresolved"
     best = built[0]

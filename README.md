@@ -114,6 +114,13 @@ maskeyi boyar, **Add part** kaçan bir parçaya tıklayınca seçim modeliyle ye
 **Accept all** kapalıdır: o parçayı seçip üç çizgiyi elle çiz, ya da dışarıda bırak. Çizim
 o parçanın maskesine yapışır. "review" yazan parçada diğer şekil de soluk çizilir.
 
+Eğri parçalar (kupa kulpu, bükülmüş boru) iskeletlerinden bulunur. Listede
+"round section · curved axis" yazar. Kulpun gövdeye değen uçları birleşimdir; kulp
+gövdeye bağlanır ve yandan bakışta iki uç da gövdeye oturur. **Lock** seçili parçayı
+sabitler. Kilitli gövde dururken kulpun ucunu gövdede başka bir yere sürüklemek yalnızca
+kulpu yeniden kurar. Yandaki görünümde kulp ucunu yatay sürüklemek yalnızca o parçanın
+derinliğini değiştirir. Kabul, kayıt ve yeniden açmada parent ve kilit korunur.
+
 ### Derinlik önerisi (AI)
 
 Fotoğraftan her eğik parçanın kameraya doğru mu yoksa ondan uzağa mı eğildiği kesin

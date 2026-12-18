@@ -68,6 +68,9 @@ class DraftPanel(QDockWidget):
         self.accept_btn = QPushButton("Accept part")
         self.accept_btn.setToolTip("Add only the selected part.")
         self.accept_btn.clicked.connect(window.accept_draft_part)
+        self.lock_btn = QPushButton("Lock")
+        self.lock_btn.setToolTip("Keep the selected part fixed while the parts attached to it are edited.")
+        self.lock_btn.clicked.connect(window.toggle_draft_lock)
         self.exclude_btn = QPushButton("Exclude")
         self.exclude_btn.setToolTip("Leave the selected part out of Accept all.")
         self.exclude_btn.clicked.connect(window.exclude_draft_part)
@@ -84,6 +87,7 @@ class DraftPanel(QDockWidget):
         row.addWidget(self.accept_all_btn)
         row.addWidget(self.accept_btn)
         buttons = QHBoxLayout()
+        buttons.addWidget(self.lock_btn)
         buttons.addWidget(self.exclude_btn)
         buttons.addWidget(self.discard_btn)
         layout = QVBoxLayout()
@@ -119,6 +123,8 @@ class DraftPanel(QDockWidget):
         ready = draft is not None and any(p.fitted for p in draft.parts)
         self.accept_all_btn.setEnabled(ready and not blocked)
         self.accept_btn.setEnabled(ready and self.list.currentRow() >= 0)
+        part = self._selected()
+        self.lock_btn.setText("Unlock" if part is not None and part.locked else "Lock")
 
     def set_current(self, index):
         if index is None or index < 0 or index >= self.list.count():
