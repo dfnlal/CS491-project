@@ -104,6 +104,16 @@ yandan bakar, böylece kapak gövdenin üstünde mi yoksa havada mı belli olur.
 düzenlenir. `Ctrl+Z` kabul edilen parçaların hepsini bir adımda siler. Parça henüz oturmamışsa
 listede "unresolved" yazar; eğri parçalar (kulp) sonraki adımda düzelir.
 
+Kabul etmeden önce taslak düzeltilir. Listeden bir parça seçince sağda **Shape**, **Axis** ve
+**Size** kutuları vardır: Auto önerilen süpürmeyi bırakır, Round veya Box listedeki o şekli
+seçer, yoksa parçayı yeniden uydurur. Seçili parçanın üstünde s1, s2, s3 ve eksen tutamaçları
+görünür; birini sürüklemek yalnızca o parçayı canlı yeniden çizer. **Split** ile parçanın
+üstünden bir çizgi çekilir, **Merge** dokunan parçayı birleştirir, **Brush +** / **Brush -**
+maskeyi boyar, **Add part** kaçan bir parçaya tıklayınca seçim modeliyle yeni bölge ekler.
+**Exclude** parçayı gri yapar ve kabulün dışında bırakır. "unresolved" bir parça varken
+**Accept all** kapalıdır: o parçayı seçip üç çizgiyi elle çiz, ya da dışarıda bırak. Çizim
+o parçanın maskesine yapışır. "review" yazan parçada diğer şekil de soluk çizilir.
+
 ### Derinlik önerisi (AI)
 
 Fotoğraftan her eğik parçanın kameraya doğru mu yoksa ondan uzağa mı eğildiği kesin

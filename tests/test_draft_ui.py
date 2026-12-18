@@ -66,6 +66,24 @@ def test_suggest_parts_shows_two_and_accepts_as_one_undo(qapp, tmp_path):
     assert colors == [0, 1]
 
 
+def test_shape_override_changes_the_draft_part(qapp, tmp_path):
+    scene = synthetic.crate()
+    path = tmp_path / "crate.png"
+    cv2.imwrite(str(path), scene.image)
+    win = MainWindow(str(path))
+    win.resize(1100, 800)
+    win.segmenter = FakePartSegmenter(scene)
+    win.suggest_parts()
+    assert wait_until(qapp, win, lambda: win.draft is not None and all(p.fitted for p in win.draft.parts))
+    assert win.draft.parts[0].chosen_candidate.kind == "rect"
+    win.highlight_draft(0)
+    win.draft_panel.kind_box.setCurrentIndex(1)  # Round
+    assert win.draft.parts[0].chosen_candidate.kind == "circle"
+    win.draft_panel.kind_box.setCurrentIndex(2)  # Box
+    assert win.draft.parts[0].chosen_candidate.kind == "rect"
+    win.close()
+
+
 def test_escape_discards_the_draft(qapp, tmp_path):
     win, _ = open_bottle(qapp, tmp_path)
     win.suggest_parts()

@@ -20,7 +20,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PyQt6.QtCore import QObject, QPointF, QRunnable, QSettings, Qt, QThreadPool, pyqtSignal
-from PyQt6.QtGui import QAction, QColor, QImage, QKeySequence, QPainter, QPen, QPolygonF, QTransform
+from PyQt6.QtGui import QAction, QBrush, QColor, QImage, QKeySequence, QPainter, QPen, QPolygonF, QTransform
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -38,14 +38,15 @@ from PyQt6.QtWidgets import (
 )
 
 from .export import export_frame, export_model, save_scene
-from .draft import Draft
+from .draft import Draft, ProposedPart, axis_handles, label_point, paint_mask, refresh_contacts, split_mask
 from .draft_panel import DraftPanel
 from .draftview import DraftView
+from .edges import EdgeMap
 from .fitting import fit_part
 from .foreground import resolve_foreground
 from .gameready import LOD_LEVELS
 from .geometry import project
-from .model import Model, PartSpec, mask_to_text, ring_outline_points
+from .model import Model, PartSpec, mask_to_text, new_part_id, ring_outline_points
 from .proposals import propose_parts
 from .segmentation import MobileSam, SegmenterUnavailable
 from .primitives import ellipse_outline
@@ -236,9 +237,9 @@ class Canvas(QWidget):
         if self.selecting:
             self.win.add_click(p, not event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
             return
-        if self.win.mode == MODE_DRAFT:
-            self.win.highlight_draft(self._draft_at(p))
-            return
+        if self.win.mode == MODE_DRAFT and self.state == IDLE:
+            if self.win.draft_press(p):
+                return
         if self.state == IDLE:
             self.s1, self.s2 = p, p.copy()
             self.set_state(PROFILE)
@@ -267,7 +268,7 @@ class Canvas(QWidget):
             self.axis.append(p)
             self.update_preview()
         elif self.win.mode == MODE_DRAFT and self.state == IDLE:
-            self.win.highlight_draft(self._draft_at(p), from_hover=True)
+            self.win.draft_move(p)
         self.update()
 
     def mouseReleaseEvent(self, event):
@@ -284,6 +285,8 @@ class Canvas(QWidget):
                 self.set_state(MINOR)
         elif self.state == SWEEP:
             self.finish_part()
+        elif self.win.mode == MODE_DRAFT:
+            self.win.draft_release()
         self.update()
 
     def keyPressEvent(self, event):
@@ -316,6 +319,9 @@ class Canvas(QWidget):
             self.preview = None
 
     def finish_part(self):
+        if self.win.mode == MODE_DRAFT and self.win.finish_draft_strokes(self.current_spec()):
+            self.reset_stroke()
+            return
         try:
             self.model.add_part(self.current_spec())
         except ValueError as err:
@@ -431,6 +437,10 @@ class Canvas(QWidget):
             if result is not None:
                 color = "#9e9e9e" if part.status == "excluded" else part_color(part.color)
                 self.draw_result(painter, result, "#ffffff" if i == hi else color)
+            alt = draft.alternative(part)
+            if alt is not None and alt.result is not None:
+                self.draw_result(painter, alt.result, "#b0bec5")
+        self._draw_handles(painter, draft, hi)
         painter.save()
         painter.resetTransform()
         for i, part in enumerate(draft.parts):
@@ -441,6 +451,28 @@ class Canvas(QWidget):
             painter.setPen(QColor("#ffffff"))
             painter.drawText(pos, str(i + 1))
         painter.restore()
+
+    def _draw_handles(self, painter, draft, index):
+        if index is None or not (0 <= index < len(draft.parts)):
+            return
+        part = draft.parts[index]
+        cand = part.chosen_candidate
+        if cand is None:
+            return
+        painter.setPen(pen("#ffffff", 2.0))
+        painter.setBrush(QBrush(QColor("#ffffff")))
+        radius = 5.0 / max(self.zoom, 0.2)
+        for name, point in (("s1", cand.s1), ("s2", cand.s2), ("s3", cand.s3)):
+            painter.drawEllipse(QPointF(*point), radius, radius)
+        painter.setPen(pen("#ffca28", 2.0))
+        painter.setBrush(QBrush(QColor("#ffca28")))
+        for point in axis_handles(cand):
+            painter.drawEllipse(QPointF(*point), radius, radius)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        stroke = self.win._split_stroke
+        if len(stroke) >= 2:
+            painter.setPen(pen("#ff5252", 2.0))
+            painter.drawPolyline(QPolygonF([QPointF(float(x), float(y)) for x, y in stroke]))
 
 
 class ExportDialog(QDialog):
@@ -490,6 +522,12 @@ class MainWindow(QMainWindow):
         self.mode = MODE_NONE
         self.draft = None
         self.draft_highlight = None
+        self.draft_tool = "select"
+        self._drag_handle = None
+        self._split_stroke = []
+        self._brush_points = []
+        self._part_edges = {}
+        self._saved_edge_map = None
         self._fitting_id = None
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
@@ -900,9 +938,10 @@ class MainWindow(QMainWindow):
         if part is not None and not part.fitted:
             part.candidates = fit.candidates
             part.fitted = True
-            part.chosen = 0
+            part.edited = False
             if part.status != "excluded" and not part.hold_status:
                 part.status = fit.status if fit.candidates else "unresolved"
+            self.draft.choose(part)
         self.draft.preview_results()
         self._draft_changed()
         self._fit_next(job_id)
@@ -939,11 +978,249 @@ class MainWindow(QMainWindow):
         if self.draft_view is not None:
             self.draft_view.set_highlight(index)
 
+    def selected_draft_part(self):
+        if self.draft is None or self.draft_highlight is None:
+            return None
+        if not (0 <= self.draft_highlight < len(self.draft.parts)):
+            return None
+        return self.draft.parts[self.draft_highlight]
+
+    def set_draft_tool(self, tool):
+        self.draft_tool = tool
+        self.draft_panel.set_tool(tool)
+        hints = {
+            "split": "Split - draw a line across the selected part.",
+            "brush_add": "Brush - paint to add to the selected part.",
+            "brush_erase": "Brush - paint to erase the selected part.",
+            "add_part": "Add part - click the missed part.",
+        }
+        if self.mode == MODE_DRAFT:
+            self.show_hint(hints.get(tool, DRAFT_HINT))
+
+    def part_edges(self, part):
+        cached = self._part_edges.get(part.id)
+        if cached is None:
+            cached = EdgeMap(self.model.image, self.model.sensitivity, mask=part.mask)
+            self._part_edges[part.id] = cached
+        return cached
+
+    def override_draft_part(self, part_id, kind, axis, size):
+        part = self.draft.part(part_id) if self.draft else None
+        if part is None:
+            return
+        self.draft.apply_override(part, self.model.edge_map, kind, axis, size)
+        self.draft.preview_results()
+        self._draft_changed()
+
+    def draft_press(self, p):
+        """Handle a click in the draft. Returns True when the stroke tools should not start."""
+        part = self.selected_draft_part()
+        if self.draft_tool == "split" and part is not None:
+            self._split_stroke = [p]
+            return True
+        if self.draft_tool in ("brush_add", "brush_erase") and part is not None:
+            self._brush_points = [p]
+            self._paint_now()
+            return True
+        if self.draft_tool == "add_part":
+            self.add_draft_part_at(p)
+            return True
+        handle = self._handle_at(part, p) if part is not None else None
+        if handle is not None:
+            self._drag_handle = handle
+            return True
+        index = self.canvas._draft_at(p)
+        if part is not None and part.status == "unresolved" and index == self.draft_highlight:
+            self._saved_edge_map = self.model.edge_map
+            self.model.edge_map = self.part_edges(part)
+            return False  # let the canvas start the three strokes
+        self.highlight_draft(index)
+        return True
+
+    def draft_move(self, p):
+        if self._drag_handle is not None:
+            self._move_handle(p)
+            return
+        if self._split_stroke:
+            if np.linalg.norm(p - self._split_stroke[-1]) >= 2:
+                self._split_stroke.append(p)
+            return
+        if self._brush_points:
+            if np.linalg.norm(p - self._brush_points[-1]) >= 2:
+                self._brush_points.append(p)
+                self._paint_now()
+            return
+        self.highlight_draft(self.canvas._draft_at(p), from_hover=True)
+
+    def draft_release(self):
+        if self._drag_handle is not None:
+            self._drag_handle = None
+            self.draft.preview_results()
+            self._draft_changed()
+        elif len(self._split_stroke) >= 2:
+            self.split_selected(self._split_stroke)
+            self._split_stroke = []
+        elif self._brush_points:
+            self._finish_brush()
+        self._brush_points = []
+
+    def _handle_at(self, part, p):
+        cand = None if part is None else part.chosen_candidate
+        if cand is None:
+            return None
+        reach = 10.0 / max(self.canvas.zoom, 0.2)
+        for name, point in (("s1", cand.s1), ("s2", cand.s2), ("s3", cand.s3)):
+            if np.linalg.norm(np.asarray(point) - p) <= reach:
+                return name
+        for i, point in enumerate(axis_handles(cand)):
+            if np.linalg.norm(point - p) <= reach:
+                return f"axis {i}"
+        return None
+
+    def _move_handle(self, p):
+        part = self.selected_draft_part()
+        cand = None if part is None else part.chosen_candidate
+        if cand is None:
+            return
+        which = self._drag_handle
+        if which in ("s1", "s2", "s3"):
+            setattr(cand, which, (float(p[0]), float(p[1])))
+        else:
+            i = int(which.split()[1])
+            handles = axis_handles(cand)
+            if cand.straight_axis:
+                ends = np.asarray([cand.axis[0], cand.axis[-1]], float)
+                if i == 0:
+                    ends[0] = p
+                elif i == len(handles) - 1:
+                    ends[-1] = p
+                else:
+                    ends += p - handles[i]
+                cand.axis = [tuple(ends[0]), tuple(ends[-1])]
+            else:
+                handles[i] = p
+                cand.axis = [tuple(q) for q in handles]
+        if self.draft.rebuild(part, self.part_edges(part)):
+            self.draft.preview_results()
+            self.canvas.update()
+            if self.draft_view is not None and self.draft_view.isVisible():
+                self.draft_view.refresh()
+
+    def _paint_now(self):
+        part = self.selected_draft_part()
+        if part is None:
+            return
+        add = self.draft_tool == "brush_add"
+        part.mask = paint_mask(part.mask, self._brush_points[-1:], 8, add)
+        if add:
+            added = part.mask
+            for other in self.draft.parts:
+                if other is not part:
+                    other.mask = other.mask & ~added
+        part.anchor = label_point(part.mask)
+        self._part_edges.pop(part.id, None)
+        self.canvas.rebuild_draft_overlay()
+
+    def _finish_brush(self):
+        part = self.selected_draft_part()
+        if part is None or not part.mask.any():
+            return
+        refresh_contacts(self.draft)
+        self.draft.fit(part, self.model.edge_map)
+        self.draft.preview_results()
+        self._draft_changed()
+
+    def split_selected(self, stroke):
+        part = self.selected_draft_part()
+        if part is None:
+            return
+        pieces = split_mask(part.mask, stroke)
+        if len(pieces) < 2:
+            self.statusBar().showMessage("The line did not cut the part in two.", 4000)
+            return
+        part.mask = pieces[0]
+        part.anchor = label_point(part.mask)
+        self._part_edges.pop(part.id, None)
+        extra = max((p.color for p in self.draft.parts), default=-1) + 1
+        new = ProposedPart(
+            id=new_part_id(), mask=pieces[1], color=extra, anchor=label_point(pieces[1]),
+        )
+        self.draft.parts.append(new)
+        refresh_contacts(self.draft)
+        self.draft.fit(part, self.model.edge_map)
+        self.draft.fit(new, self.model.edge_map)
+        self.draft.preview_results()
+        self._draft_changed()
+        self.statusBar().showMessage("Split into two parts.", 4000)
+
+    def merge_draft_part(self):
+        part = self.selected_draft_part()
+        if self.draft is None or part is None or len(self.draft.parts) < 2:
+            return
+        others = [p for p in self.draft.parts if p is not part]
+        touching = [p for p in others if p.id in part.contacts]
+        other = max(touching or others, key=lambda p: int(p.mask.sum()))
+        part.mask = part.mask | other.mask
+        part.anchor = label_point(part.mask)
+        self._part_edges.pop(part.id, None)
+        self.draft.parts = [p for p in self.draft.parts if p is not other]
+        refresh_contacts(self.draft)
+        self.draft.fit(part, self.model.edge_map)
+        self.draft.preview_results()
+        self.draft_highlight = self.draft.index_of(part.id)
+        self._draft_changed()
+
+    def add_draft_part_at(self, p):
+        if self.segmenter is None and not self.load_segmenter():
+            return
+        try:
+            mask = self.segmenter.segment(self.model.image, [(float(p[0]), float(p[1]))], [1])
+        except Exception as err:
+            self.statusBar().showMessage(f"No part there: {err}", 5000)
+            return
+        if self.draft is None or not mask.any():
+            return
+        for other in self.draft.parts:
+            mask = mask & ~other.mask
+        if mask.sum() < 20:
+            self.statusBar().showMessage("That click is already inside a part.", 4000)
+            return
+        color = max((part.color for part in self.draft.parts), default=-1) + 1
+        part = ProposedPart(id=new_part_id(), mask=mask, color=color, anchor=label_point(mask))
+        self.draft.parts.append(part)
+        refresh_contacts(self.draft)
+        self.draft.fit(part, self.model.edge_map)
+        self.draft.preview_results()
+        self.draft_highlight = self.draft.index_of(part.id)
+        self._draft_changed()
+
+    def finish_draft_strokes(self, spec):
+        """True when the strokes belong to the selected unresolved part."""
+        part = self.selected_draft_part()
+        edges = self.model.edge_map
+        if self._saved_edge_map is not None:
+            self.model.edge_map = self._saved_edge_map
+            self._saved_edge_map = None
+        if part is None or part.status != "unresolved":
+            return False
+        if self.draft.set_manual(part, spec, edges):
+            self.draft.preview_results()
+            self._draft_changed()
+            self.statusBar().showMessage("Drew the unresolved part.", 4000)
+        else:
+            self.statusBar().showMessage("Those strokes did not make a part.", 4000)
+        return True
+
     def accept_draft(self):
         if self.draft is None:
             return
         if not any(p.fitted for p in self.draft.parts):
             self.statusBar().showMessage("Still fitting parts.", 3000)
+            return
+        if self.draft.blocks_accept():
+            self.statusBar().showMessage(
+                "An unresolved part is still in the draft. Draw its three strokes, or exclude it.", 6000,
+            )
             return
         added = self.draft.accept(self.model)
         self.parts_changed()
@@ -985,9 +1262,12 @@ class MainWindow(QMainWindow):
         if row < 0 or row >= len(self.draft.parts):
             return
         part = self.draft.parts[row]
-        part.status = "ok" if part.status == "excluded" else "excluded"
-        if part.status != "excluded" and part.fitted and not part.hold_status and part.candidates:
-            part.status = "ok"
+        if part.status == "excluded":
+            part.status = part.prev_status or ("ok" if part.candidates else "unresolved")
+            part.prev_status = ""
+        else:
+            part.prev_status = part.status
+            part.status = "excluded"
         self.draft.preview_results()
         self._draft_changed()
 
@@ -996,6 +1276,11 @@ class MainWindow(QMainWindow):
         active = self.mode == MODE_DRAFT or self.draft is not None
         if not active:
             return
+        if self._saved_edge_map is not None:
+            self.model.edge_map = self._saved_edge_map
+            self._saved_edge_map = None
+        self.draft_tool = "select"
+        self._drag_handle = None
         if self.mode == MODE_DRAFT:
             self.mode = MODE_NONE
             self.job_id += 1

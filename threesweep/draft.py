@@ -14,8 +14,10 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .fitting import fit_part
+from .fitting import Candidate, fit_part, mask_points, principal_directions, straight_section
+from .geometry import normalize, perp
 from .model import PartSpec, attach_depth, mask_to_text, new_part_id
+from .sweep import SweepOptions, build_primitive
 
 
 @dataclass
@@ -30,6 +32,11 @@ class ProposedPart:
     fitted: bool = False
     hold_status: bool = False  # a leftover region stays unresolved after fitting
     anchor: tuple = (0.0, 0.0)  # image point for the number label
+    kind_override: str = "auto"  # auto, circle, rect
+    axis_override: str = "auto"  # auto, straight
+    size_override: str = "auto"  # auto, free, constant, linear
+    edited: bool = False  # artist moved a handle or drew the strokes; do not re-rank
+    prev_status: str = ""  # status to restore when the part is included again
 
     @property
     def chosen_candidate(self):
@@ -114,10 +121,123 @@ class Draft:
         fit = fit_part(part.mask, edge_map, exclude)
         part.candidates = fit.candidates
         part.fitted = True
-        part.chosen = 0
+        part.edited = False
         if part.status != "excluded" and not part.hold_status:
             part.status = fit.status if fit.candidates else "unresolved"
+        self.choose(part)
         return fit
+
+    def choose(self, part):
+        """Pick the best cached candidate that matches the artist's overrides.
+
+        Returns True when a candidate was chosen. False means the list has
+        none and the part should be fitted again.
+        """
+        if part.edited and part.candidates:
+            return True
+        matches = [i for i, c in enumerate(part.candidates) if _matches(c, part)]
+        if not matches:
+            part.chosen = 0
+            return False
+        part.chosen = matches[0]  # candidates are already best first
+        return True
+
+    def apply_override(self, part, edge_map, kind=None, axis=None, size=None):
+        """Set shape, axis or size. Uses the cached list, and refits only if it has no match."""
+        if kind is not None:
+            part.kind_override = kind
+        if axis is not None:
+            part.axis_override = axis
+        if size is not None:
+            part.size_override = size
+        part.edited = False
+        if self.choose(part) and _size_ok(part):
+            if part.status not in ("excluded",) and not part.hold_status:
+                part.status = "ok" if part.chosen_candidate is not None else "unresolved"
+            return
+        self.fit(part, edge_map)
+        if part.kind_override != "auto" and (
+            part.chosen_candidate is None or part.chosen_candidate.kind != part.kind_override
+        ):
+            forced = synthesize_candidate(part.mask, part.kind_override, edge_map, part.size_override)
+            if forced is not None:
+                part.candidates = [forced] + list(part.candidates)
+                part.chosen = 0
+                part.fitted = True
+                if part.status not in ("excluded",) and not part.hold_status:
+                    part.status = "ok"
+        if not _size_ok(part) and part.chosen_candidate is not None and part.size_override != "auto":
+            self._rebuild_with_size(part, edge_map)
+
+    def _rebuild_with_size(self, part, edge_map):
+        """No cached candidate has this size mode: rebuild the chosen shape with it."""
+        base = part.chosen_candidate
+        cand = Candidate(
+            base.kind, base.s1, base.s2, base.s3, list(base.axis),
+            base.straight_axis, part.size_override,
+        )
+        try:
+            cand.result = build_primitive(cand.kind, cand.s1, cand.s2, cand.s3, cand.axis, edge_map, cand.options())
+        except ValueError:
+            return
+        cand.metrics, cand.score = base.metrics, base.score
+        part.candidates = [cand] + list(part.candidates)
+        part.chosen = 0
+
+    def rebuild(self, part, edge_map):
+        """Rebuild the chosen candidate after a handle move. Leaves other parts alone."""
+        cand = part.chosen_candidate
+        if cand is None:
+            return False
+        try:
+            cand.result = build_primitive(
+                cand.kind, cand.s1, cand.s2, cand.s3, cand.axis, edge_map,
+                SweepOptions(straight_axis=cand.straight_axis, radius_mode=cand.radius_mode),
+            )
+        except ValueError:
+            return False
+        part.edited = True
+        if part.status != "excluded":
+            part.status = "ok"
+            part.hold_status = False
+        return True
+
+    def set_manual(self, part, spec, edge_map):
+        """The artist drew the three strokes of an unresolved part."""
+        cand = Candidate(
+            spec.kind, tuple(spec.s1), tuple(spec.s2), tuple(spec.s3),
+            [tuple(p) for p in spec.axis], spec.straight_axis, spec.radius_mode,
+        )
+        try:
+            cand.result = build_primitive(
+                cand.kind, cand.s1, cand.s2, cand.s3, cand.axis, edge_map, cand.options(),
+            )
+        except ValueError:
+            return False
+        part.candidates = [cand]
+        part.chosen = 0
+        part.fitted = True
+        part.edited = True
+        part.hold_status = False
+        if part.status != "excluded":
+            part.status = "ok"
+        return True
+
+    def blocks_accept(self):
+        """Accept all waits until every kept part has a sweep."""
+        for part in self.parts:
+            if part.status == "excluded":
+                continue
+            if not part.fitted or part.status == "unresolved" or part.chosen_candidate is None:
+                return True
+        return False
+
+    def alternative(self, part):
+        """For a review part, the best candidate of another shape, or None."""
+        chosen = part.chosen_candidate
+        if part.status != "review" or chosen is None:
+            return None
+        return next((c for c in part.candidates if c.kind != chosen.kind and c.result is not None), None)
 
     def preview_results(self):
         """(results, ids) of the parts that have a sweep, attached in order.
@@ -174,3 +294,118 @@ class Draft:
             return []
         self.parts = [p for p in self.parts if p.id not in added]
         return added
+
+
+def synthesize_candidate(mask, kind, edge_map, size="auto"):
+    """A sweep of the requested shape when the fitter proposed none.
+
+    The artist can force Round on a box, or Box on a round part. The
+    strokes come from the region's own length and width.
+    """
+    pts = mask_points(mask)
+    if len(pts) < 10 or kind not in ("circle", "rect"):
+        return None
+    sec = straight_section(pts, principal_directions(pts)[0])
+    # The extreme ends of a box are its corners, where the section is a point.
+    # Start the profile where the region is already wide.
+    widths = sec.hi - sec.lo
+    wide = np.flatnonzero(widths >= 0.7 * float(np.median(widths)))
+    if len(wide) < 2:
+        return None
+    t_a, t_b = float(sec.ts[wide[0]]), float(sec.ts[wide[-1]])
+    ends = (sec.point(t_a), sec.point(t_b))
+    near_is_a = ends[0][1] <= ends[1][1]
+    near, far = ends if near_is_a else ends[::-1]
+    t_near = t_a if near_is_a else t_b
+    along = normalize(np.asarray(far, float) - np.asarray(near, float))
+    across = perp(along)
+    half = 0.5 * float(sec.width(t_near))
+    if half < 2.0 or np.linalg.norm(np.asarray(far) - np.asarray(near)) < 8.0:
+        return None
+    near = np.asarray(near, float)
+    if kind == "circle":
+        s1, s2 = near + half * across, near - half * across
+        s3 = near + max(4.0, 0.35 * half) * along
+        mode = "constant" if size == "auto" else size
+    else:
+        left, right = near - half * across, near + half * across
+        depth = max(8.0, 0.35 * float(np.linalg.norm(np.asarray(far) - near)))
+        s1, s2, s3 = left, right, right + depth * along
+        mode = "constant" if size == "auto" else size
+    cand = Candidate(
+        kind,
+        tuple(float(v) for v in s1),
+        tuple(float(v) for v in s2),
+        tuple(float(v) for v in s3),
+        [tuple(float(v) for v in near), tuple(float(v) for v in far)],
+        True,
+        mode,
+    )
+    try:
+        cand.result = build_primitive(cand.kind, cand.s1, cand.s2, cand.s3, cand.axis, edge_map, cand.options())
+    except ValueError:
+        return None
+    return cand
+
+
+def _matches(cand, part):
+    if part.kind_override != "auto" and cand.kind != part.kind_override:
+        return False
+    if part.axis_override == "straight" and not cand.straight_axis:
+        return False
+    if part.size_override != "auto" and cand.radius_mode != part.size_override:
+        return False
+    return cand.result is not None
+
+
+def _size_ok(part):
+    cand = part.chosen_candidate
+    return cand is not None and (part.size_override == "auto" or cand.radius_mode == part.size_override)
+
+
+def split_mask(mask, stroke, width=3):
+    """Cut a region along a stroke and return the pieces, largest first."""
+    cut = mask.astype(np.uint8).copy()
+    pts = np.round(np.asarray(stroke, float)).astype(np.int32)
+    if len(pts) >= 2:
+        cv2.polylines(cut, [pts], False, 0, width)
+    n, labels = cv2.connectedComponents(cut, connectivity=8)
+    pieces = [labels == i for i in range(1, n)]
+    pieces = [p for p in pieces if p.sum() >= 20]
+    pieces.sort(key=lambda p: -int(p.sum()))
+    return pieces
+
+
+def paint_mask(mask, points, radius, add):
+    """Add to or erase from a region with a round brush."""
+    out = mask.astype(np.uint8)
+    value = 1 if add else 0
+    for x, y in points:
+        cv2.circle(out, (int(round(x)), int(round(y))), int(radius), value, -1)
+    return out > 0
+
+
+def refresh_contacts(draft, min_contact=3):
+    """Which regions touch, after a mask edit."""
+    kernel = np.ones((3, 3), np.uint8)
+    for part in draft.parts:
+        part.contacts = []
+    for i, a in enumerate(draft.parts):
+        grown = cv2.dilate(a.mask.astype(np.uint8), kernel) > 0
+        for b in draft.parts[i + 1:]:
+            if int(np.count_nonzero(grown & b.mask)) >= min_contact:
+                a.contacts.append(b.id)
+                b.contacts.append(a.id)
+
+
+def axis_handles(cand, count=6):
+    """About `count` points along the axis, for dragging."""
+    pts = np.asarray(cand.axis, float)
+    if len(pts) < 2:
+        return pts
+    seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    if s[-1] < 1e-6:
+        return pts[:1]
+    t = np.linspace(0.0, s[-1], count)
+    return np.stack([np.interp(t, s, pts[:, 0]), np.interp(t, s, pts[:, 1])], axis=1)
