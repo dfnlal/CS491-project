@@ -38,13 +38,18 @@ from PyQt6.QtWidgets import (
 )
 
 from .export import export_frame, export_model, save_scene
+from .draft import Draft
+from .draft_panel import DraftPanel
+from .draftview import DraftView
 from .fitting import fit_part
+from .foreground import resolve_foreground
 from .gameready import LOD_LEVELS
 from .geometry import project
 from .model import Model, PartSpec, mask_to_text, ring_outline_points
+from .proposals import propose_parts
+from .segmentation import MobileSam, SegmenterUnavailable
 from .primitives import ellipse_outline
 from .depth import DepthAnything
-from .segmentation import MobileSam, SegmenterUnavailable
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PART_COLORS = ["#4fc3f7", "#ffb74d", "#81c784", "#e57373", "#ba68c8", "#fff176", "#4db6ac", "#f06292"]
@@ -52,6 +57,16 @@ PART_COLORS = ["#4fc3f7", "#ffb74d", "#81c784", "#e57373", "#ba68c8", "#fff176",
 
 def part_color(index):
     return PART_COLORS[max(index, 0) % len(PART_COLORS)]
+
+
+def _hex_rgb(hex_color):
+    h = hex_color.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+# What Enter and Esc apply to. none: drawing. The others are suggestions.
+MODE_NONE, MODE_SELECT, MODE_DEPTH, MODE_DRAFT = range(4)
+DRAFT_HINT = "Draft - hover a part to highlight it. Enter accepts all, Esc discards."
 
 
 IDLE, PROFILE, MINOR, READY, SWEEP = range(5)
@@ -143,6 +158,7 @@ class Canvas(QWidget):
         self.suggestion_overlay = None
         self.mask_overlay = None
         self.highlight = set()
+        self.draft_overlay = None
         self.zoom = 1.0
         self.pan = QPointF(0, 0)
         self._pan_from = None
@@ -188,7 +204,10 @@ class Canvas(QWidget):
         self.s1 = self.s2 = self.s3 = None
         self.axis = []
         self.preview = None
-        self.win.show_hint(SELECT_HINT if self.selecting else HINTS[IDLE])
+        if self.win.mode == MODE_DRAFT:
+            self.win.show_hint(DRAFT_HINT)
+        else:
+            self.win.show_hint(SELECT_HINT if self.selecting else HINTS[IDLE])
         self.update()
 
     def current_spec(self):
@@ -217,6 +236,9 @@ class Canvas(QWidget):
         if self.selecting:
             self.win.add_click(p, not event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
             return
+        if self.win.mode == MODE_DRAFT:
+            self.win.highlight_draft(self._draft_at(p))
+            return
         if self.state == IDLE:
             self.s1, self.s2 = p, p.copy()
             self.set_state(PROFILE)
@@ -244,6 +266,8 @@ class Canvas(QWidget):
         elif self.state == SWEEP and np.linalg.norm(p - self.axis[-1]) >= 2.0:
             self.axis.append(p)
             self.update_preview()
+        elif self.win.mode == MODE_DRAFT and self.state == IDLE:
+            self.win.highlight_draft(self._draft_at(p), from_hover=True)
         self.update()
 
     def mouseReleaseEvent(self, event):
@@ -263,14 +287,27 @@ class Canvas(QWidget):
         self.update()
 
     def keyPressEvent(self, event):
-        if self.selecting and event.key() == Qt.Key.Key_Escape:
-            self.win.reject_selection()
-        elif self.selecting and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self.win.accept_selection()
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.win.mode != MODE_NONE:
+            self.win.accept_suggestion()
+        elif event.key() == Qt.Key.Key_Escape and self.win.mode != MODE_NONE:
+            self.win.reject_suggestion()
         elif event.key() == Qt.Key.Key_Escape:
             self.reset_stroke()
         else:
             super().keyPressEvent(event)
+
+    def _draft_at(self, p):
+        draft = self.win.draft
+        if draft is None or self.photo is None:
+            return None
+        x, y = int(round(p[0])), int(round(p[1]))
+        h, w = self.photo.height(), self.photo.width()
+        if not (0 <= x < w and 0 <= y < h):
+            return None
+        for i, part in reversed(list(enumerate(draft.parts))):
+            if part.mask[y, x]:
+                return i
+        return None
 
     def update_preview(self):
         try:
@@ -304,6 +341,9 @@ class Canvas(QWidget):
             painter.drawImage(0, 0, self.mask_overlay)
         if self.suggestion_overlay is not None:
             painter.drawImage(0, 0, self.suggestion_overlay)
+        if self.draft_overlay is not None:
+            painter.drawImage(0, 0, self.draft_overlay)
+        self._draw_draft(painter)
         for x, y, label in self.clicks:
             painter.setPen(pen("#69f0ae" if label else "#ff5252", 9.0))
             painter.drawPoint(QPointF(x, y))
@@ -363,6 +403,45 @@ class Canvas(QWidget):
             painter.setPen(pen("#448aff", 2.0))
             painter.drawPolyline(polygon(self.axis))
 
+    def rebuild_draft_overlay(self):
+        """Tinted regions for the current draft. Numbers and sweeps are drawn on top."""
+        draft = self.win.draft
+        if draft is None or self.photo is None:
+            self.draft_overlay = None
+            self.update()
+            return
+        h, w = self.photo.height(), self.photo.width()
+        rgba = np.zeros((h, w, 4), np.uint8)
+        kernel = np.ones((3, 3), np.uint8)
+        for part in draft.parts:
+            color = (158, 158, 158) if part.status == "excluded" else _hex_rgb(part_color(part.color))
+            rgba[part.mask] = (*color, 50 if part.status == "excluded" else 80)
+            edge = (cv2.dilate(part.mask.astype(np.uint8), kernel) > 0) & ~part.mask
+            rgba[edge] = (*color, 230)
+        self.draft_overlay = to_qimage(rgba)
+        self.update()
+
+    def _draw_draft(self, painter):
+        draft = self.win.draft
+        if draft is None:
+            return
+        hi = self.win.draft_highlight
+        for i, part in enumerate(draft.parts):
+            result = draft.shown.get(part.id)
+            if result is not None:
+                color = "#9e9e9e" if part.status == "excluded" else part_color(part.color)
+                self.draw_result(painter, result, "#ffffff" if i == hi else color)
+        painter.save()
+        painter.resetTransform()
+        for i, part in enumerate(draft.parts):
+            x, y = part.anchor
+            pos = QPointF(x * self.zoom + self.pan.x(), y * self.zoom + self.pan.y())
+            painter.setPen(QColor("#111111"))
+            painter.drawText(pos + QPointF(1, 1), str(i + 1))
+            painter.setPen(QColor("#ffffff"))
+            painter.drawText(pos, str(i + 1))
+        painter.restore()
+
 
 class ExportDialog(QDialog):
     """Detail level and collider choices before saving."""
@@ -408,6 +487,10 @@ class MainWindow(QMainWindow):
         self.depth_suggestion = None
         self.job_id = 0
         self.jobs = {}
+        self.mode = MODE_NONE
+        self.draft = None
+        self.draft_highlight = None
+        self._fitting_id = None
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
         self.hint_label = QLabel()
@@ -416,6 +499,15 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.canvas)
         self._build_menus()
         self._build_toolbar()
+        self.draft_panel = DraftPanel(self)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.draft_panel)
+        self.draft_panel.hide()
+        try:
+            self.draft_view = DraftView(self)
+            self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.draft_view)
+            self.draft_view.hide()
+        except Exception:
+            self.draft_view = None
         self.resize(1300, 860)
         self.viewer_procs = []
         self.view3d = None
@@ -540,13 +632,22 @@ class MainWindow(QMainWindow):
             "Runs on this computer; the photo is not sent anywhere."
         )
         self.depth_act.triggered.connect(self.suggest_depth)
+        self.suggest_act = QAction("Suggest parts (AI)", self)
+        self.suggest_act.setToolTip(
+            "Finds the parts of the object and shows each as a 3D sweep.\n"
+            "Enter accepts them all, Esc discards the draft. Nothing is kept until you accept."
+        )
+        self.suggest_act.triggered.connect(self.suggest_parts)
         self.fit_act = QAction("Fit part to selection (AI)", self)
         self.fit_act.setToolTip(
             "Adds a part that matches the accepted selection, without drawing strokes.\n"
             "For a single straight object, round (a can, a bottle) or box-shaped (a crate)."
         )
         self.fit_act.triggered.connect(self.fit_selection)
-        tb.addActions([self.select_act, self.depth_act, self.fit_act, self.accept_act, self.reject_act, self.clear_mask_act])
+        tb.addActions([
+            self.select_act, self.suggest_act, self.fit_act, self.depth_act,
+            self.accept_act, self.reject_act, self.clear_mask_act,
+        ])
         self.select_status = QLabel()
         tb.addWidget(self.select_status)
         self.update_selection_actions()
@@ -554,15 +655,21 @@ class MainWindow(QMainWindow):
     # --- object selection (AI suggestion) --------------------------------
 
     def update_selection_actions(self):
-        self.accept_act.setEnabled(self.suggestion is not None or bool(self.depth_suggestion))
-        self.reject_act.setEnabled(bool(self.canvas.clicks) or bool(self.depth_suggestion))
+        drafting = self.mode == MODE_DRAFT
+        self.accept_act.setEnabled(self.suggestion is not None or bool(self.depth_suggestion) or (drafting and self.draft is not None))
+        self.reject_act.setEnabled(bool(self.canvas.clicks) or bool(self.depth_suggestion) or drafting)
         self.clear_mask_act.setEnabled(self.model.mask is not None)
-        self.fit_act.setEnabled(self.model.mask is not None)
+        self.fit_act.setEnabled(self.model.mask is not None and not drafting)
 
     def toggle_selecting(self, on):
         if on and not (self.require_image() and self.load_segmenter()):
             self.select_act.setChecked(False)
             return
+        if on:
+            self.discard_draft()
+            self.mode = MODE_SELECT
+        elif self.mode == MODE_SELECT:
+            self.mode = MODE_NONE
         self.canvas.selecting = on
         self.drop_suggestion()
         self.canvas.reset_stroke()
@@ -633,13 +740,17 @@ class MainWindow(QMainWindow):
         self.canvas.update()
 
     def accept_suggestion(self):
-        if self.depth_suggestion:
+        if self.mode == MODE_DRAFT:
+            self.accept_draft()
+        elif self.depth_suggestion:
             self.accept_depth()
         else:
             self.accept_selection()
 
     def reject_suggestion(self):
-        if self.depth_suggestion:
+        if self.mode == MODE_DRAFT:
+            self.discard_draft()
+        elif self.depth_suggestion:
             self.drop_depth_suggestion()
         else:
             self.reject_selection()
@@ -659,6 +770,7 @@ class MainWindow(QMainWindow):
             except Exception as err:
                 QMessageBox.warning(self, "Suggest depth", f"Could not load the model: {err}")
                 return
+        self.discard_draft()
         self.select_act.setChecked(False)
         self.drop_suggestion()
         self.job_id += 1
@@ -677,6 +789,7 @@ class MainWindow(QMainWindow):
         if not flips:
             self.select_status.setText(" Depth (AI): no change suggested.")
             return
+        self.mode = MODE_DEPTH
         self.depth_suggestion = flips
         self.canvas.highlight = set(flips)
         names = ", ".join(str(i + 1) for i in flips)
@@ -693,10 +806,215 @@ class MainWindow(QMainWindow):
 
     def drop_depth_suggestion(self):
         self.depth_suggestion = None
+        if self.mode == MODE_DEPTH:
+            self.mode = MODE_NONE
         self.canvas.highlight = set()
         self.select_status.setText("")
         self.update_selection_actions()
         self.canvas.update()
+
+    # --- draft (Suggest parts) ------------------------------------------
+
+    def suggest_parts(self):
+        """Propose parts, show them at once, then fit a sweep to each in turn."""
+        if not self.require_image():
+            return
+        foreground = resolve_foreground(self.model.image, self.model.mask, self.model.alpha)
+        if foreground is None:
+            QMessageBox.information(
+                self, "Suggest parts",
+                "The background is not one plain color, so the object is unclear.\n\n"
+                "Use Select object (AI), click the object, accept the outline, then Suggest parts again.",
+            )
+            return
+        segmenter = self.segmenter
+        if segmenter is None:
+            try:
+                segmenter = self.segmenter = MobileSam()
+            except SegmenterUnavailable as err:
+                self.statusBar().showMessage(str(err).replace("\n", " "), 8000)
+            except Exception as err:
+                self.statusBar().showMessage(f"Could not load the model: {err}", 8000)
+        self.select_act.setChecked(False)
+        self.drop_suggestion()
+        self.discard_draft()
+        self.mode = MODE_DRAFT
+        self.job_id += 1
+        self.canvas.reset_stroke()
+        job = BackgroundJob(
+            self.job_id, propose_parts, self.model.image, foreground.mask, segmenter, self.model.edge_map,
+        )
+        job.signals.done.connect(self.proposals_ready)
+        job.signals.failed.connect(self.proposals_failed)
+        self.jobs[self.job_id] = job.signals
+        self.select_status.setText(" Finding parts...")
+        self.update_selection_actions()
+        self.pool.start(job)
+
+    def proposals_ready(self, job_id, proposals):
+        self.jobs.pop(job_id, None)
+        if job_id != self.job_id or self.mode != MODE_DRAFT:
+            return
+        self.draft = Draft.from_proposals(proposals, self.model)
+        if self.draft.message:
+            self.statusBar().showMessage(self.draft.message, 8000)
+        self.draft_panel.show()
+        if self.draft_view is not None:
+            self.draft_view.show()
+        self._draft_changed()
+        self._fit_next(job_id)
+
+    def proposals_failed(self, job_id, message):
+        self.jobs.pop(job_id, None)
+        if job_id != self.job_id:
+            return
+        self.discard_draft()
+        self.select_status.setText(f" No parts: {message}")
+
+    def _fit_next(self, job_id):
+        if job_id != self.job_id or self.draft is None:
+            return
+        part = next((p for p in self.draft.parts if not p.fitted), None)
+        if part is None:
+            self.draft.preview_results()
+            self._draft_changed()
+            n = len(self.draft.parts)
+            self.select_status.setText(f" Draft: {n} part(s). Enter accepts, Esc discards.")
+            return
+        self._fitting_id = part.id
+        done = sum(p.fitted for p in self.draft.parts) + 1
+        self.select_status.setText(f" Fitting part {done} of {len(self.draft.parts)}...")
+        others = [p.mask for p in self.draft.parts if p is not part]
+        exclude = np.any(others, axis=0) if others else None
+        job = BackgroundJob(job_id, fit_part, part.mask, self.model.edge_map, exclude)
+        job.signals.done.connect(self.draft_fit_ready)
+        job.signals.failed.connect(self.draft_fit_failed)
+        self.jobs[job_id] = job.signals
+        self.pool.start(job)
+
+    def draft_fit_ready(self, job_id, fit):
+        self.jobs.pop(job_id, None)
+        if job_id != self.job_id or self.draft is None:
+            return
+        part = self.draft.part(self._fitting_id)
+        if part is not None and not part.fitted:
+            part.candidates = fit.candidates
+            part.fitted = True
+            part.chosen = 0
+            if part.status != "excluded" and not part.hold_status:
+                part.status = fit.status if fit.candidates else "unresolved"
+        self.draft.preview_results()
+        self._draft_changed()
+        self._fit_next(job_id)
+
+    def draft_fit_failed(self, job_id, message):
+        self.jobs.pop(job_id, None)
+        if job_id != self.job_id or self.draft is None:
+            return
+        part = self.draft.part(self._fitting_id)
+        if part is not None:
+            part.fitted = True
+            if part.status != "excluded":
+                part.status = "unresolved"
+        self.select_status.setText(f" Fitting failed: {message}")
+        self._draft_changed()
+        self._fit_next(job_id)
+
+    def _draft_changed(self):
+        self.canvas.rebuild_draft_overlay()
+        self.draft_panel.refresh()
+        if self.draft_view is not None and self.draft_view.isVisible():
+            try:
+                self.draft_view.refresh()
+            except Exception as err:
+                self.statusBar().showMessage(f"Draft 3D view failed ({err}).", 6000)
+        self.update_selection_actions()
+
+    def highlight_draft(self, index, from_hover=False):
+        if index == self.draft_highlight and from_hover:
+            return
+        self.draft_highlight = index
+        self.draft_panel.set_current(-1 if index is None else index)
+        self.canvas.update()
+        if self.draft_view is not None:
+            self.draft_view.set_highlight(index)
+
+    def accept_draft(self):
+        if self.draft is None:
+            return
+        if not any(p.fitted for p in self.draft.parts):
+            self.statusBar().showMessage("Still fitting parts.", 3000)
+            return
+        added = self.draft.accept(self.model)
+        self.parts_changed()
+        if not added:
+            self.statusBar().showMessage("No part had a sweep to add. Exclude nothing, or draw the part by hand.", 6000)
+            return
+        if self.draft.parts:
+            self.draft.preview_results()
+            self._draft_changed()
+        else:
+            self.discard_draft()
+        self.statusBar().showMessage(f"Added {len(added)} part(s).", 6000)
+
+    def accept_draft_part(self):
+        if self.draft is None:
+            return
+        row = self.draft_panel.list.currentRow()
+        if row < 0 or row >= len(self.draft.parts):
+            return
+        part = self.draft.parts[row]
+        if not part.fitted:
+            self.statusBar().showMessage("That part is still being fitted.", 3000)
+            return
+        added = self.draft.accept(self.model, only_id=part.id)
+        self.parts_changed()
+        if not added:
+            self.statusBar().showMessage("That part has no sweep to add.", 4000)
+            return
+        if self.draft.parts:
+            self.draft.preview_results()
+            self._draft_changed()
+        else:
+            self.discard_draft()
+
+    def exclude_draft_part(self):
+        if self.draft is None:
+            return
+        row = self.draft_panel.list.currentRow()
+        if row < 0 or row >= len(self.draft.parts):
+            return
+        part = self.draft.parts[row]
+        part.status = "ok" if part.status == "excluded" else "excluded"
+        if part.status != "excluded" and part.fitted and not part.hold_status and part.candidates:
+            part.status = "ok"
+        self.draft.preview_results()
+        self._draft_changed()
+
+    def discard_draft(self):
+        """Drop the draft and ignore a suggestion that is still running."""
+        active = self.mode == MODE_DRAFT or self.draft is not None
+        if not active:
+            return
+        if self.mode == MODE_DRAFT:
+            self.mode = MODE_NONE
+            self.job_id += 1
+        self.draft = None
+        self.draft_highlight = None
+        self._fitting_id = None
+        self.canvas.draft_overlay = None
+        self.draft_panel.hide()
+        if self.draft_view is not None:
+            try:
+                self.draft_view.refresh()
+            except Exception:
+                pass
+            self.draft_view.hide()
+        self.select_status.setText("")
+        self.update_selection_actions()
+        self.canvas.update()
+        if self.model.image is not None:
+            self.canvas.reset_stroke()
 
     def fit_selection(self):
         """Add a part fitted to the accepted selection (fitting.py)."""
@@ -827,6 +1145,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "3-Sweep", str(err))
             return
         self.select_act.setChecked(False)
+        self.discard_draft()
         self.drop_suggestion()
         self.canvas.set_image(self.model.image)
         self.parts_changed()
@@ -847,6 +1166,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "3-Sweep", f"Could not open project: {err}")
             return
         self.select_act.setChecked(False)
+        self.discard_draft()
         self.drop_suggestion()
         self.sens_slider.setValue(round(self.model.sensitivity * 10))
         self.fill_act.setChecked(self.model.fill_texture)

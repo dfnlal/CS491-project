@@ -90,7 +90,19 @@ Birkaç yorumu dener ve seçime en iyi oturanı seçer. Durum çubuğu seçilen 
 yazar (ör. "box section · straight axis · constant size"). Eklenen parça elle çizilmiş gibi
 düzenlenir, `Ctrl+Z` ile geri alınır. Şimdilik tek parçalı, düz eksenli nesneler için: teneke
 kutu, koni biçimli bardak, sandık, şişe gövdesi. Kapaklı şişe gibi birden fazla parçalı bir seçimde
-"No round or box shape fits" der. Parçalara ayırma sonraki adımda geliyor.
+"No round or box shape fits" der; onu **Suggest parts** böler.
+
+### Parça önerisi (AI)
+
+**Suggest parts (AI)**, fotoğraftaki nesneyi parçalara ayırıp her birinin 3D süpürmesini
+çizer. Önce renkli numaralı bölgeler görünür, sonra süpürmeler teker teker eklenir. Sağdaki
+listede "Part 1 · round section · straight axis" gibi bir satır vardır. Fareyle bir bölgenin
+üstüne gelince aynı parça listede ve alttaki 3D taslakta vurgulanır. Alttaki ikinci görünüm
+yandan bakar, böylece kapak gövdenin üstünde mi yoksa havada mı belli olur.
+
+`Enter` hepsini kabul eder, `Esc` taslağı siler. Kabul edilen parçalar elle çizilmiş gibi
+düzenlenir. `Ctrl+Z` kabul edilen parçaların hepsini bir adımda siler. Parça henüz oturmamışsa
+listede "unresolved" yazar; eğri parçalar (kulp) sonraki adımda düzelir.
 
 ### Derinlik önerisi (AI)
 
@@ -178,6 +190,9 @@ Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
 | `threesweep/foreground.py` | Nesneyi seçim, şeffaflık veya düz arka plandan bulma | Bizim eklememiz |
 | `threesweep/proposals.py` | Nesneyi MobileSAM ızgara istemleriyle parçalara ayırma | Bizim eklememiz |
 | `tools/propose_parts.py` | Önerilen parçaların renkli önizlemesi (uygulama dışı) | Bizim eklememiz |
+| `threesweep/draft.py` | Taslak parçalar, bağlanma sırası, tek adımda kabul | Bizim eklememiz |
+| `threesweep/draft_panel.py` | Taslak listesi (renk, şekil, kabul / çıkar) | Bizim eklememiz |
+| `threesweep/draftview.py` | Taslağın renkli 3D görünümü ve sabit yan görünüm | Bizim eklememiz |
 | `threesweep/segmentation.py` | Tıklamayla nesne seçimi (MobileSAM, ONNX Runtime) | – |
 | `threesweep/depth.py` | Derinlik önerisi (Depth Anything V2 Small, ONNX Runtime) | – |
 | `threesweep/texture.py` | Dokuda arka planı nesnenin renkleriyle doldurma | – |
