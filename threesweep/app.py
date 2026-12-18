@@ -48,6 +48,11 @@ from .segmentation import MobileSam, SegmenterUnavailable
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PART_COLORS = ["#4fc3f7", "#ffb74d", "#81c784", "#e57373", "#ba68c8", "#fff176", "#4db6ac", "#f06292"]
 
+
+def part_color(index):
+    return PART_COLORS[max(index, 0) % len(PART_COLORS)]
+
+
 IDLE, PROFILE, MINOR, READY, SWEEP = range(5)
 HINTS = {
     IDLE: "Step 1/3 - press and drag across the part (cylinder: its width at one end; cuboid: one base edge).",
@@ -302,8 +307,8 @@ class Canvas(QWidget):
             painter.setPen(pen("#69f0ae" if label else "#ff5252", 9.0))
             painter.drawPoint(QPointF(x, y))
 
-        for i, result in enumerate(self.model.results):
-            color = "#ffca28" if i in self.highlight else PART_COLORS[i % len(PART_COLORS)]
+        for i, (spec, result) in enumerate(zip(self.model.specs, self.model.results)):
+            color = "#ffca28" if i in self.highlight else part_color(spec.color)
             self.draw_result(painter, result, color)
         if self.preview is not None:
             self.draw_result(painter, self.preview, "#ffffff", show_hits=True)
@@ -436,7 +441,7 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         self._action(file_menu, "Export model (.glb / .obj)...", self.export_model, "Ctrl+E")
         edit_menu = self.menuBar().addMenu("&Edit")
-        self._action(edit_menu, "Undo last part", self.undo_part, "Ctrl+Z")
+        self._action(edit_menu, "Undo", self.undo_part, "Ctrl+Z")
         self._action(edit_menu, "Delete all parts", self.clear_parts)
         view_menu = self.menuBar().addMenu("&View")
         self._action(view_menu, "Fit photo to window", lambda: self.canvas.fit_view(), "F")
@@ -506,7 +511,7 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.sens_slider)
         tb.addSeparator()
 
-        for text, slot in (("Undo part", self.undo_part), ("Show 3D", self.show_3d), ("Export", self.export_model)):
+        for text, slot in (("Undo", self.undo_part), ("Show 3D", self.show_3d), ("Export", self.export_model)):
             act = QAction(text, self)
             act.triggered.connect(slot)
             tb.addAction(act)
@@ -698,14 +703,15 @@ class MainWindow(QMainWindow):
         self.apply_mask(None)
 
     def apply_mask(self, mask):
-        before = len(self.model.results)
         self.model.set_mask(mask)
         self.drop_suggestion()
         self.canvas.refresh_edges()
         self.parts_changed()
-        lost = before - len(self.model.results)
-        if lost:
-            self.statusBar().showMessage(f"{lost} part(s) could not be rebuilt with the new outline.", 6000)
+        if self.model.failed:
+            self.statusBar().showMessage(
+                f"{len(self.model.failed)} part(s) could not be rebuilt with the new outline and keep their previous shape.",
+                6000,
+            )
 
     # --- state for the canvas -------------------------------------------
 
@@ -810,7 +816,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Saved {path}", 4000)
 
     def undo_part(self):
-        self.model.remove_last()
+        if not self.model.undo():
+            self.statusBar().showMessage("Nothing to undo.", 3000)
         self.canvas.reset_stroke()
         if self.model.image is not None:
             self.parts_changed()

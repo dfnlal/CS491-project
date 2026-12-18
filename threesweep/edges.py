@@ -14,20 +14,57 @@ from .geometry import normalize
 
 
 def load_image(path, max_size=1600):
-    """Read an image as BGR, shrinking it so its longer side is at most max_size.
+    """Read an image as BGR, shrinking it so its longer side is at most max_size."""
+    return load_image_alpha(path, max_size)[0]
+
+
+def load_image_alpha(path, max_size=1600):
+    """(BGR image, alpha or None), both shrunk so the longer side is at most max_size.
 
     cv2.imread cannot open paths with non-ASCII characters on Windows
     (e.g. Turkish letters), so the bytes are read with NumPy first.
+    An image with transparency (e.g. a sprite) is laid over a flat color
+    that stands out from the object's outline, so its edges are found;
+    alpha is None when the image has no transparent pixels.
     """
     data = np.fromfile(str(Path(path)), dtype=np.uint8)
-    image = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    raw = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
+    alpha = None
+    if raw is not None and raw.ndim == 3 and raw.shape[2] == 4:
+        if raw.dtype != np.uint8:
+            raw = (raw / 257).astype(np.uint8)
+        if (raw[..., 3] < 255).any():
+            alpha = raw[..., 3]
+            image = composite_over_flat(raw[..., :3], alpha)
+        else:
+            image = np.ascontiguousarray(raw[..., :3])
+    else:
+        # IMREAD_COLOR also turns photos the right way up (EXIF orientation).
+        image = cv2.imdecode(data, cv2.IMREAD_COLOR)
     if image is None:
         raise ValueError(f"Could not read image: {path}")
     h, w = image.shape[:2]
     s = max_size / max(h, w)
     if s < 1.0:
-        image = cv2.resize(image, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
-    return image
+        size = (round(w * s), round(h * s))
+        image = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+        if alpha is not None:
+            alpha = cv2.resize(alpha, size, interpolation=cv2.INTER_AREA)
+    return image, alpha
+
+
+BACKDROPS = np.array([[255, 255, 255], [0, 0, 0], [128, 128, 128]], float)
+
+
+def composite_over_flat(bgr, alpha):
+    """Lay a transparent image over whichever of white, black or gray
+    differs most from the colors along the object's outline."""
+    solid = alpha > 127
+    ring = solid & ~(cv2.erode(solid.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
+    edge_color = bgr[ring].mean(axis=0) if ring.any() else np.full(3, 128.0)
+    backdrop = BACKDROPS[np.argmax(np.linalg.norm(BACKDROPS - edge_color, axis=1))]
+    a = alpha.astype(float)[..., None] / 255.0
+    return np.round(a * bgr + (1 - a) * backdrop).astype(np.uint8)
 
 
 class EdgeMap:

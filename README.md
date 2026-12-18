@@ -50,7 +50,8 @@ gövdesine oturur. Kulp gibi parçaları çizerken profile **gövdeyle birleşti
 Model ayrıca otomatik olarak dik duracak şekilde döndürülür. Fotoğraf genelde biraz yukarıdan
 çekildiği için, bu yapılmazsa kupa geriye yatık çıkardı.
 
-`Esc` çizimi iptal eder, `Ctrl+Z` son parçayı siler. Fare tekerleği yakınlaştırır,
+`Esc` çizimi iptal eder, `Ctrl+Z` son işlemi geri alır (parça ekleme, tüm parçaları silme,
+derinlik çevirme). 3D görünümdeki taşıma, döndürme ve ölçekleme geri alınmaz. Fare tekerleği yakınlaştırır,
 sağ ya da orta tuşla sürükleyince görüntü kayar.
 
 Araç çubuğundaki seçenekler (makaledeki kısıtlar):
