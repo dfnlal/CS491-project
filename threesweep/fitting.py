@@ -354,14 +354,26 @@ def box_outline(mask):
     contour = max(contours, key=cv2.contourArea).reshape(-1, 2).astype(np.float32)
     hull = cv2.convexHull(contour)
     perimeter = cv2.arcLength(hull, True)
-    poly = None
+    finer = approx = None
     for frac in np.linspace(0.005, 0.06, 23):
-        approx = cv2.approxPolyDP(hull, frac * perimeter, True)
+        approx = cv2.approxPolyDP(hull, frac * perimeter, True).reshape(-1, 2).astype(float)
         if len(approx) <= 6:
-            poly = approx.reshape(-1, 2).astype(float)
             break
-    if poly is None or len(poly) != 6:
+        finer = approx
+    # The simplification can keep a corner of a small notch and lose a real
+    # one, or jump from seven corners to five; dropping the least important
+    # corners of the finer outline is tried as well.
+    tries = [p for p in (approx, finer) if p is not None and len(p) >= 6]
+    hexagons = [box_corners(drop_corners(p, 6), contour) for p in tries]
+    hexagons = [h for h in hexagons if h is not None]
+    if not hexagons:
         return None
+    return max(hexagons, key=lambda h: cv2.contourArea(h.astype(np.float32)))
+
+
+def box_corners(poly, contour):
+    """The six corners refined to the boundary, or None when opposite sides
+    are not parallel."""
     corners = refine_corners(poly, contour.astype(float))
     sides = np.roll(corners, -1, axis=0) - corners
     lengths = np.linalg.norm(sides, axis=1)
@@ -371,6 +383,19 @@ def box_outline(mask):
         if -(sides[i] @ sides[i + 3]) / (lengths[i] * lengths[i + 3]) < np.cos(np.radians(BOX_PARALLEL)):
             return None
     return corners
+
+
+def drop_corners(poly, n):
+    """The polygon with corners removed, the one cutting off the smallest
+    triangle first, until n remain."""
+    poly = list(poly)
+    while len(poly) > n:
+        cut = []
+        for i in range(len(poly)):
+            a, b = poly[i - 1] - poly[i], poly[(i + 1) % len(poly)] - poly[i]
+            cut.append(abs(a[0] * b[1] - a[1] * b[0]))
+        del poly[int(np.argmin(cut))]
+    return np.array(poly)
 
 
 def refine_corners(corners, contour, near=2.5, max_move=8.0):

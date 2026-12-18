@@ -375,6 +375,30 @@ def sprite_rgba():
     return Scene(rgba, [ScenePart("can", "circle", fg, fg, strokes, truth)])
 
 
+def can_with_logo(size=(400, 420), x0=150, x1=250, top=100, bottom=330, b=15,
+                  logo=(175, 180, 225, 230)):
+    """The can from `cylinder` with a bright printed logo on its side.
+
+    The logo is a region of the can, not a separate 3D part: proposing parts
+    should leave the can as one piece and the logo as texture.
+    """
+    img, strokes, truth = cylinder(size, x0, x1, top, bottom, b)
+    lx0, ly0, lx1, ly1 = logo
+    img[ly0:ly1, lx0:lx1] = (40, 220, 240)
+    can = np.any(img != BACKGROUND, axis=2)
+    logo_mask = np.zeros(can.shape, bool)
+    logo_mask[ly0:ly1, lx0:lx1] = True
+    can_part = ScenePart("can", "circle", can, can, strokes, truth)
+    # the logo's strokes are unused; it is only here so a fake segmenter can
+    # return it as a contained mask
+    logo_part = ScenePart(
+        "logo", "rect", logo_mask, logo_mask,
+        {"kind": "rect", "s1": (lx0, ly0), "s2": (lx1, ly0), "s3": (lx1, ly1), "axis": [(0.5 * (lx0 + lx1), ly0), (0.5 * (lx0 + lx1), ly1)]},
+        {"width": lx1 - lx0, "height": ly1 - ly0, "depth": 1},
+    )
+    return Scene(img, [can_part, logo_part])
+
+
 SCENES = {
     "bottle_with_cap": bottle_with_cap,
     "crate": crate,
@@ -382,3 +406,5 @@ SCENES = {
     "table": table,
     "sprite_rgba": sprite_rgba,
 }
+# can_with_logo is a test fixture for proposals (logo = texture, not a layered
+# part), so it is not in SCENES: its two masks overlap on purpose.

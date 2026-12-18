@@ -93,6 +93,14 @@ class MobileSam:
 
     def segment(self, image_bgr, points, labels):
         """points: (x, y) image pixels; labels: 1 = on the object, 0 = not the object."""
+        logits, _ = self.segment_logits(image_bgr, points, labels)
+        return clean_mask(logits > 0, points, labels)
+
+    def segment_logits(self, image_bgr, points, labels):
+        """(logits, predicted IoU): the raw mask scores at image size (> 0 is
+        on the object) and the decoder's own estimate of the mask's quality,
+        None when the exported decoder does not give one. The photo is
+        encoded once, so many prompts on one photo are cheap."""
         embedding = self.encode(image_bgr)
         h, w = image_bgr.shape[:2]
         sh, sw = scaled_size(h, w)
@@ -106,10 +114,11 @@ class MobileSam:
             "has_mask_input": np.zeros(1, np.float32),
             "orig_im_size": np.array([h, w], np.float32),
         }
-        names = [o.name for o in self.decoder.get_outputs()]
-        low_res = self.decoder.run(None, feeds)[names.index("low_res_masks")][0, 0]
+        names = {o.name for o in self.decoder.get_outputs()}
+        wanted = ["low_res_masks"] + (["iou_predictions"] if "iou_predictions" in names else [])
+        out = self.decoder.run(wanted, feeds)
+        iou = float(np.ravel(out[1])[0]) if len(out) > 1 else None
         # The exported graph's own upscaling can be tied to one aspect ratio,
         # so the padding is cropped and the mask resized here.
-        full = cv2.resize(low_res, (INPUT_SIZE, INPUT_SIZE), interpolation=cv2.INTER_LINEAR)[:sh, :sw]
-        logits = cv2.resize(full, (w, h), interpolation=cv2.INTER_LINEAR)
-        return clean_mask(logits > 0, points, labels)
+        full = cv2.resize(out[0][0, 0], (INPUT_SIZE, INPUT_SIZE), interpolation=cv2.INTER_LINEAR)[:sh, :sw]
+        return cv2.resize(full, (w, h), interpolation=cv2.INTER_LINEAR), iou

@@ -175,6 +175,9 @@ Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
 | `threesweep/model.py` | Fotoğraf + parçalar, proje dosyası | – |
 | `threesweep/fitting.py` | Bir parçanın bölgesinden üç çizgiyi çıkarma (yuvarlak ve kutu, düz eksen) | Bizim eklememiz |
 | `threesweep/scoring.py` | Aday parçaları görüntüye çizip bölgeyle karşılaştırma ve sıralama | Bizim eklememiz |
+| `threesweep/foreground.py` | Nesneyi seçim, şeffaflık veya düz arka plandan bulma | Bizim eklememiz |
+| `threesweep/proposals.py` | Nesneyi MobileSAM ızgara istemleriyle parçalara ayırma | Bizim eklememiz |
+| `tools/propose_parts.py` | Önerilen parçaların renkli önizlemesi (uygulama dışı) | Bizim eklememiz |
 | `threesweep/segmentation.py` | Tıklamayla nesne seçimi (MobileSAM, ONNX Runtime) | – |
 | `threesweep/depth.py` | Derinlik önerisi (Depth Anything V2 Small, ONNX Runtime) | – |
 | `threesweep/texture.py` | Dokuda arka planı nesnenin renkleriyle doldurma | – |
