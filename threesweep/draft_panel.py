@@ -118,6 +118,9 @@ class DraftPanel(QDockWidget):
             if self.list.count():
                 self.list.setCurrentRow(min(max(row, 0), self.list.count() - 1))
         self.list.blockSignals(False)
+        row = self.list.currentRow()
+        if row >= 0 and self.win.draft_highlight != row:
+            self.win.highlight_draft(row)
         self._sync_overrides()
         blocked = draft is None or draft.blocks_accept()
         ready = draft is not None and any(p.fitted for p in draft.parts)

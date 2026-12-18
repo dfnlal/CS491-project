@@ -48,6 +48,11 @@ def test_mug_body_is_straight_and_handle_is_curved(tmp_path):
         assert np.min(np.abs(body_z - end[2])) < 25
     # a flat curve stays near the body's depth instead of leaning out
     assert np.ptp(handle_r.centers[:, 2]) < 40
+    # Suggest parts seats both joins on the body, without a manual drag
+    outside = cv2.distanceTransform((~body.mask).astype(np.uint8), cv2.DIST_L2, 3)
+    for tip in (handle.chosen_candidate.axis[0], handle.chosen_candidate.axis[-1]):
+        x, y = int(round(tip[0])), int(round(tip[1]))
+        assert outside[y, x] <= 8.0
     # the handle meets the body, it does not float beside it
     draft.accept(model)
     body_i = model.index_of(body.id)

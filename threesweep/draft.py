@@ -14,9 +14,10 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from .attachments import invalidate_attachments, place_attachments, resolve_attachments
 from .fitting import Candidate, fit_part, mask_points, principal_directions, straight_section
 from .geometry import normalize, perp
-from .model import PartSpec, attach_depth, mask_to_text, new_part_id
+from .model import PartSpec, apply_end_depth, attach_depth, mask_to_text, new_part_id
 from .sweep import SweepOptions, build_primitive
 
 
@@ -40,6 +41,11 @@ class ProposedPart:
     parent: str = ""  # id of the part this one attaches to
     locked: bool = False
     depth_offset: float = 0.0
+    pin_start: bool = False  # axis start stays on the parent while the other end moves
+    pin_end: bool = False
+    end_depth: list = field(default_factory=lambda: [0.0, 0.0])
+    attach_start: dict = field(default_factory=dict)
+    attach_end: dict = field(default_factory=dict)
 
     @property
     def chosen_candidate(self):
@@ -132,6 +138,7 @@ class Draft:
         if part.status != "excluded" and not part.hold_status:
             part.status = fit.status if fit.candidates else "unresolved"
         self.choose(part)
+        self.seat_joins(part, edge_map)
         return fit
 
     def choose(self, part):
@@ -191,6 +198,23 @@ class Draft:
         part.candidates = [cand] + list(part.candidates)
         part.chosen = 0
 
+    def seat_joins(self, part, edge_map):
+        """Attach each end that meets another part, and rebuild that sweep."""
+        return resolve_attachments(self, part, edge_map)
+
+    def follow_children(self, part, edge_map):
+        """A target moved. Children keep their anchors and meet the new surface."""
+        for other in self.parts:
+            if other is part or other.locked:
+                continue
+            used = False
+            for name in ("attach_start", "attach_end"):
+                att = getattr(other, name) or {}
+                if att.get("target") == part.id and att.get("state") == "attached":
+                    used = True
+            if used:
+                resolve_attachments(self, other, edge_map, follow_only=part.id)
+
     def rebuild(self, part, edge_map):
         """Rebuild the chosen candidate after a handle move. Leaves other parts alone."""
         if part.locked:
@@ -208,6 +232,7 @@ class Draft:
         if part.status != "excluded":
             part.status = "ok"
             part.hold_status = False
+        self.follow_children(part, edge_map)
         return True
 
     def set_manual(self, part, spec, edge_map):
@@ -275,11 +300,39 @@ class Draft:
             result = copy.deepcopy(cand.result)
             parent = shown.get(part.parent) if part.parent else None
             attach_depth(result, results, parent=parent)
-            if part.depth_offset:
-                result.centers[:, 2] += float(part.depth_offset)
             results.append(result)
             ids.append(part.id)
             shown[part.id] = result
+        pending = [(self.part(i), result) for i, result in zip(ids, results)]
+        placed = set()
+        for _ in range(len(pending) + 1):
+            rest = []
+            for part, result in pending:
+                if part is None:
+                    continue
+                targets = []
+                for att in (part.attach_start, part.attach_end):
+                    target = (att or {}).get("target") or ""
+                    if target and (att or {}).get("state") in ("attached", "proposed", "review"):
+                        targets.append(target)
+                if any(target in shown and target not in placed for target in targets):
+                    rest.append((part, result))
+                    continue
+                place_attachments(result, part, shown)
+                if part.depth_offset:
+                    result.centers[:, 2] += float(part.depth_offset)
+                apply_end_depth(result, part.end_depth)
+                placed.add(part.id)
+            if not rest:
+                break
+            pending = rest
+        for part, result in pending:
+            if part is None or part.id in placed:
+                continue
+            place_attachments(result, part, shown)
+            if part.depth_offset:
+                result.centers[:, 2] += float(part.depth_offset)
+            apply_end_depth(result, part.end_depth)
         self.shown = shown
         return results, ids
 
@@ -310,6 +363,11 @@ class Draft:
                 parent=part.parent,
                 locked=part.locked,
                 depth_offset=part.depth_offset,
+                pin_start=part.pin_start,
+                pin_end=part.pin_end,
+                end_depth=list(part.end_depth),
+                attach_start=copy.deepcopy(part.attach_start),
+                attach_end=copy.deepcopy(part.attach_end),
             )
             try:
                 model.add_part(spec, record=False)
@@ -412,18 +470,107 @@ def paint_mask(mask, points, radius, add):
     return out > 0
 
 
-def refresh_contacts(draft, min_contact=3):
-    """Which regions touch, after a mask edit."""
+def refresh_contacts(draft, min_contact=3, edge_map=None):
+    """Which regions touch, after a mask edit.
+
+    Unpinned attachments are cleared first, so a join cannot silently move
+    to a different part. Fitted parts are matched again when an edge map
+    is available.
+    """
     kernel = np.ones((3, 3), np.uint8)
     for part in draft.parts:
         part.contacts = []
     for i, a in enumerate(draft.parts):
+        if a.status == "excluded":
+            continue
         grown = cv2.dilate(a.mask.astype(np.uint8), kernel) > 0
         for b in draft.parts[i + 1:]:
+            if b.status == "excluded":
+                continue
             if int(np.count_nonzero(grown & b.mask)) >= min_contact:
                 a.contacts.append(b.id)
                 b.contacts.append(a.id)
     draft.assign_parents()
+    for part in draft.parts:
+        for name, pinned in (("attach_start", part.pin_start), ("attach_end", part.pin_end)):
+            att = getattr(part, name) or {}
+            target = att.get("target") or ""
+            owner = draft.part(target) if target and hasattr(draft, "part") else None
+            stale = owner is None or owner.status == "excluded" or target not in part.contacts
+            if att.get("state") not in ("", "free") and (not pinned or stale):
+                setattr(part, name, {"state": "free"})
+                if name == "attach_start":
+                    part.pin_start = False
+                else:
+                    part.pin_end = False
+    if edge_map is not None:
+        for part in draft.attachment_order():
+            if part.status != "excluded" and part.chosen_candidate is not None:
+                draft.seat_joins(part, edge_map)
+
+
+def reshape_axis(axis, index, point, pin_start, pin_end):
+    """Move one axis point. A pinned end stays put unless it is the point being dragged.
+
+    Points between the dragged point and a pinned end follow with a smooth
+    falloff, so the sweep stays a curve.
+    """
+    pts = [np.asarray(p, float) for p in axis]
+    n = len(pts)
+    if n == 0 or not (0 <= index < n):
+        return pts
+    hold = set()
+    if pin_start and index != 0:
+        hold.add(0)
+    if pin_end and index != n - 1:
+        hold.add(n - 1)
+    target = np.asarray(point, float)
+    if not hold:
+        if index in (0, n - 1):
+            pts[index] = target
+        else:
+            delta = target - pts[index]
+            for k in range(n):
+                weight = max(0.0, 1.0 - abs(k - index) / 4.0)
+                pts[k] = pts[k] + weight * delta
+        return pts
+    delta = target - pts[index]
+    for k in range(n):
+        if k in hold:
+            continue
+        weight = 1.0
+        for held in hold:
+            span = abs(held - index)
+            if span == 0:
+                continue
+            if (k - index) * (held - index) < 0:
+                continue
+            dist = abs(k - index)
+            weight = 0.0 if dist >= span else min(weight, 1.0 - dist / span)
+        pts[k] = pts[k] + weight * delta
+    return pts
+
+
+def end_is_join(part, end, draft):
+    """True when this axis end meets the parent part, so it can be pinned."""
+    if not part.parent or part.chosen_candidate is None:
+        return False
+    parent = draft.part(part.parent)
+    if parent is None or not parent.mask.any():
+        return False
+    axis = part.chosen_candidate.axis
+    tip = np.asarray(axis[0] if end == 0 else axis[-1], float)
+    dist = cv2.distanceTransform((~parent.mask).astype(np.uint8), cv2.DIST_L2, 5)
+    x, y = int(round(tip[0])), int(round(tip[1]))
+    h, w = dist.shape
+    if not (0 <= x < w and 0 <= y < h):
+        return False
+    radius = 12.0
+    result = part.chosen_candidate.result
+    if result is not None:
+        radii = result.radii()
+        radius = float(radii[0] if end == 0 else radii[-1]) + 8.0
+    return float(dist[y, x]) <= radius
 
 
 def axis_handles(cand, count=6):

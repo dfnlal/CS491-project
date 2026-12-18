@@ -96,8 +96,9 @@ kutu, koni biçimli bardak, sandık, şişe gövdesi. Kapaklı şişe gibi birde
 
 **Suggest parts (AI)**, fotoğraftaki nesneyi parçalara ayırıp her birinin 3D süpürmesini
 çizer. Önce renkli numaralı bölgeler görünür, sonra süpürmeler teker teker eklenir. Sağdaki
-listede "Part 1 · round section · straight axis" gibi bir satır vardır. Fareyle bir bölgenin
-üstüne gelince aynı parça listede ve alttaki 3D taslakta vurgulanır. Alttaki ikinci görünüm
+listede "Part 1 · round section · straight axis" gibi bir satır vardır. Düzenlemek için
+önce listeden parçayı seç: fotoğrafta yalnızca o parçanın tutamaçları oynar. Üst üste
+binen bölgelerde tıklamak seçimi başka parçaya kaçırmaz. Alttaki ikinci görünüm
 yandan bakar, böylece kapak gövdenin üstünde mi yoksa havada mı belli olur.
 
 `Enter` hepsini kabul eder, `Esc` taslağı siler. Kabul edilen parçalar elle çizilmiş gibi
@@ -116,10 +117,16 @@ o parçanın maskesine yapışır. "review" yazan parçada diğer şekil de solu
 
 Eğri parçalar (kupa kulpu, bükülmüş boru) iskeletlerinden bulunur. Listede
 "round section · curved axis" yazar. Kulpun gövdeye değen uçları birleşimdir; kulp
-gövdeye bağlanır ve yandan bakışta iki uç da gövdeye oturur. **Lock** seçili parçayı
-sabitler. Kilitli gövde dururken kulpun ucunu gövdede başka bir yere sürüklemek yalnızca
-kulpu yeniden kurar. Yandaki görünümde kulp ucunu yatay sürüklemek yalnızca o parçanın
-derinliğini değiştirir. Kabul, kayıt ve yeniden açmada parent ve kilit korunur.
+gövdeye bağlanır ve yandan bakışta iki uç da gövdeye oturur. Suggest parts her ucu ayrı
+bir birleşim olarak gövdenin yüzeyine oturtur; elle sürüklemek yalnızca düzeltmek içindir.
+Bir uç başka parçaya değmiyorsa serbest kalır. Görüntü hem birleşim hem de önde geçen
+bir parça gibi okunabiliyorsa uç "review" olur: tıklamak bağlar, Shift+tıklamak serbest
+bırakır. **Lock** seçili parçayı sabitler. Bir uca tıklamak o birleşimi sabitler
+(turkuaz) ve diğer parçayı kilitler.
+Diğer ucu sürüklemek eğriyi yeniden şekillendirir; sabitlenen uç yerinde kalır. İki uç
+da sabitken ortaya sürüklemek yalnızca kıvrımı değiştirir. Yandaki görünümde bir ucu
+yatay sürüklemek yalnızca o ucun derinliğini değiştirir. Kabul, kayıt ve yeniden
+açmada parent, kilit ve sabitlenen uçlar korunur.
 
 ### Derinlik önerisi (AI)
 

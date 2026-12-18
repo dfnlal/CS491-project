@@ -48,7 +48,7 @@ class DraftView(QDockWidget):
         self.side.setBackgroundColor("#1e1e1e")
         self._origin = np.zeros(3)
         self._rot = np.eye(3)
-        self._ends = []  # (part id, display point of a handle end)
+        self._ends = []  # (part id, end index 0 or 1, display point)
         self._depth_drag = None  # (part id, last mouse x)
         self.side.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._items = []
@@ -92,9 +92,9 @@ class DraftView(QDockWidget):
         center = QVector3D(0, 0, extent * 0.35)
         for (part, verts, faces), result in zip(meshes, results):
             shown = to_display(verts, origin)
-            for end in (result.centers[0], result.centers[-1]):
-                placed = (rot @ end) 
-                self._ends.append((part.id, to_display(placed[None, :], origin)[0]))
+            for end_index, end in enumerate((result.centers[0], result.centers[-1])):
+                placed = rot @ end
+                self._ends.append((part.id, end_index, to_display(placed[None, :], origin)[0]))
             index = draft.index_of(part.id)
             color = _gl_color(part, highlighted=index is not None and index == self.highlight)
             smooth = part.chosen_candidate is not None and part.chosen_candidate.kind == "circle"
@@ -126,32 +126,32 @@ class DraftView(QDockWidget):
         if event.button() != Qt.MouseButton.LeftButton or self.win.draft is None:
             return
         click = np.array([event.position().x(), event.position().y()])
-        best, best_d = None, 14.0
-        for part_id, point in self._ends:
+        best, best_end, best_d = None, 0, 14.0
+        for part_id, end_index, point in self._ends:
             screen = self._screen(point)
             if screen is None:
                 continue
             dist = float(np.linalg.norm(screen - click))
             if dist < best_d:
-                best, best_d = part_id, dist
+                best, best_end, best_d = part_id, end_index, dist
         if best is None:
             return
         part = self.win.draft.part(best)
         if part is None or part.locked:
             return
         self.win.highlight_draft(self.win.draft.index_of(best))
-        self._depth_drag = (best, float(event.position().x()))
+        self._depth_drag = (best, best_end, float(event.position().x()))
 
     def side_move(self, event):
         if self._depth_drag is None:
             return
-        part_id, last_x = self._depth_drag
+        part_id, end_index, last_x = self._depth_drag
         x = float(event.position().x())
         # One screen pixel is about this many depth units at the current zoom.
         span = max(self.side.width(), 1)
         depth_per_px = (2.0 * self.side.opts["distance"] * np.tan(np.radians(self.side.opts["fov"] / 2))) / span
-        self.win.nudge_draft_depth(part_id, (x - last_x) * depth_per_px)
-        self._depth_drag = (part_id, x)
+        self.win.nudge_draft_end_depth(part_id, end_index, (x - last_x) * depth_per_px)
+        self._depth_drag = (part_id, end_index, x)
 
     def side_release(self, event):
         self._depth_drag = None

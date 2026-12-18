@@ -58,6 +58,7 @@ class Candidate:
     straight_axis: bool = True
     radius_mode: str = "free"
     flat_curves: bool = True
+    hold_ends: bool = False
     result: object = None  # SweepResult, once built
     metrics: dict = field(default_factory=dict)
     score: float = float("-inf")
@@ -72,6 +73,7 @@ class Candidate:
             straight_axis=self.straight_axis,
             radius_mode=self.radius_mode,
             flat_curves=self.flat_curves,
+            hold_ends=self.hold_ends,
         )
 
     def spec_fields(self):
@@ -85,6 +87,7 @@ class Candidate:
             "straight_axis": self.straight_axis,
             "radius_mode": self.radius_mode,
             "flat_curves": self.flat_curves,
+            "hold_ends": self.hold_ends,
         }
 
 
@@ -617,6 +620,10 @@ def _extend_tip(path, mask, others, at_start, radius):
     h, w = mask.shape
     last = tip.copy()
     limit = int(np.ceil(radius * 2.5 + JOIN_REACH))
+    gap = 0
+    # A join may sit a few pixels past the child's own mask, where the
+    # parent covers the contact. Keep walking across that gap.
+    max_gap = int(np.ceil(radius + JOIN_REACH))
     for step in range(1, limit + 1):
         point = tip + outward * step
         x, y = int(round(point[0])), int(round(point[1]))
@@ -626,9 +633,64 @@ def _extend_tip(path, mask, others, at_start, radius):
             return point
         if mask[y, x]:
             last = point
+            gap = 0
         else:
-            break
+            gap += 1
+            if gap > max_gap:
+                break
     return last
+
+
+def seat_on_parent(tip, neighbor, parent_mask, radius):
+    """Move a join end onto the parent, then a little into it so the sweeps meet.
+
+    Returns None when this end is not close enough to the parent to be a join.
+    """
+    tip = np.asarray(tip, float)
+    parent = np.asarray(parent_mask, bool)
+    h, w = parent.shape
+    reach = float(radius) + 8.0
+    dist = cv2.distanceTransform((~parent).astype(np.uint8), cv2.DIST_L2, 5)
+    x, y = int(round(tip[0])), int(round(tip[1]))
+    if not (0 <= x < w and 0 <= y < h) or float(dist[y, x]) > reach:
+        # The tip may still be short: walk toward the parent before giving up.
+        if not (0 <= x < w and 0 <= y < h):
+            return None
+    # Outward continues past the tip, away from the rest of the axis.
+    outward = tip - np.asarray(neighbor, float)
+    if np.linalg.norm(outward) < 1e-6:
+        return None
+    outward = normalize(outward)
+    limit = int(np.ceil(reach + radius))
+    hit = None
+    for step in range(0, limit + 1):
+        point = tip + outward * step
+        px, py = int(round(point[0])), int(round(point[1]))
+        if not (0 <= px < w and 0 <= py < h):
+            break
+        if parent[py, px]:
+            hit = point
+            break
+    if hit is None:
+        if float(dist[y, x]) > reach:
+            return None
+        # Closest parent pixel, when the tangent missed the contact.
+        ys, xs = np.nonzero(parent)
+        if len(xs) == 0:
+            return None
+        k = int(np.argmin((xs - tip[0]) ** 2 + (ys - tip[1]) ** 2))
+        hit = np.array([float(xs[k]), float(ys[k])])
+        outward = normalize(hit - tip) if np.linalg.norm(hit - tip) > 1e-6 else outward
+    # Step into the parent so the tube overlaps it instead of stopping on the rim.
+    inset = min(4.0, max(2.0, 0.35 * float(radius)))
+    seated = hit.copy()
+    for step in range(1, int(np.ceil(inset)) + 1):
+        point = hit + outward * step
+        px, py = int(round(point[0])), int(round(point[1]))
+        if not (0 <= px < w and 0 <= py < h) or not parent[py, px]:
+            break
+        seated = point
+    return seated
 
 
 def curved_candidates(mask, others=None):

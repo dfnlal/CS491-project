@@ -38,7 +38,11 @@ from PyQt6.QtWidgets import (
 )
 
 from .export import export_frame, export_model, save_scene
-from .draft import Draft, ProposedPart, axis_handles, label_point, paint_mask, refresh_contacts, split_mask
+from .attachments import occluded_samples, remember_surface
+from .draft import (
+    Draft, ProposedPart, axis_handles, end_is_join, label_point, paint_mask,
+    refresh_contacts, reshape_axis, split_mask,
+)
 from .draft_panel import DraftPanel
 from .draftview import DraftView
 from .edges import EdgeMap
@@ -67,7 +71,7 @@ def _hex_rgb(hex_color):
 
 # What Enter and Esc apply to. none: drawing. The others are suggestions.
 MODE_NONE, MODE_SELECT, MODE_DEPTH, MODE_DRAFT = range(4)
-DRAFT_HINT = "Draft - hover a part to highlight it. Enter accepts all, Esc discards."
+DRAFT_HINT = "Draft - select a part in the list, then edit that part. Enter accepts all, Esc discards."
 
 
 IDLE, PROFILE, MINOR, READY, SWEEP = range(5)
@@ -238,7 +242,8 @@ class Canvas(QWidget):
             self.win.add_click(p, not event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
             return
         if self.win.mode == MODE_DRAFT and self.state == IDLE:
-            if self.win.draft_press(p):
+            shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            if self.win.draft_press(p, shift=shift):
                 return
         if self.state == IDLE:
             self.s1, self.s2 = p, p.copy()
@@ -361,15 +366,20 @@ class Canvas(QWidget):
             self.draw_result(painter, self.preview, "#ffffff", show_hits=True)
         self.draw_strokes(painter)
 
-    def draw_result(self, painter, result, color, show_hits=False):
+    def draw_result(self, painter, result, color, show_hits=False, occluders=None):
         rings = project(result.rings())
         idx = ring_outline_points(result)
         painter.setPen(pen(color, 1.0))
         for i in idx[1:-1]:
             painter.drawPolygon(polygon(rings[i]))
         painter.setPen(pen(color, 2.0))
-        painter.drawPolygon(polygon(rings[0]))
-        painter.drawPolygon(polygon(rings[-1]))
+        solid = result.rings()
+        if occluders:
+            for ring3, ring2 in ((solid[0], rings[0]), (solid[-1], rings[-1])):
+                self._draw_contact_ring(painter, ring2, occluded_samples(ring3, occluders), color)
+        else:
+            painter.drawPolygon(polygon(rings[0]))
+            painter.drawPolygon(polygon(rings[-1]))
         # silhouette: the outermost ring points on each side of the axis
         centers = project(result.centers)
         left, right = [], []
@@ -386,6 +396,16 @@ class Canvas(QWidget):
         if show_hits and len(result.hits):
             painter.setPen(pen("#ff4081", 4.0))
             painter.drawPoints(polygon(result.hits))
+
+    def _draw_contact_ring(self, painter, ring, hidden, color):
+        """Solid where the end is in front of its target. Hidden sections stay as a thin guide."""
+        for i in range(len(ring)):
+            j = (i + 1) % len(ring)
+            if hidden[i] and hidden[j]:
+                painter.setPen(pen("#90a4ae", 1.0, Qt.PenStyle.DotLine))
+            else:
+                painter.setPen(pen(color, 2.0))
+            painter.drawLine(QPointF(*ring[i]), QPointF(*ring[j]))
 
     def draw_strokes(self, painter):
         if self.state == IDLE:
@@ -436,7 +456,13 @@ class Canvas(QWidget):
             result = draft.shown.get(part.id)
             if result is not None:
                 color = "#9e9e9e" if part.status == "excluded" else part_color(part.color)
-                self.draw_result(painter, result, "#ffffff" if i == hi else color)
+                occluders = []
+                for name in ("attach_start", "attach_end"):
+                    att = getattr(part, name) or {}
+                    other = draft.shown.get(att.get("target", ""))
+                    if other is not None and att.get("state") in ("attached", "proposed", "review"):
+                        occluders.append(other)
+                self.draw_result(painter, result, "#ffffff" if i == hi else color, occluders=occluders)
             alt = draft.alternative(part)
             if alt is not None and alt.result is not None:
                 self.draw_result(painter, alt.result, "#b0bec5")
@@ -464,10 +490,14 @@ class Canvas(QWidget):
         radius = 5.0 / max(self.zoom, 0.2)
         for name, point in (("s1", cand.s1), ("s2", cand.s2), ("s3", cand.s3)):
             painter.drawEllipse(QPointF(*point), radius, radius)
-        painter.setPen(pen("#ffca28", 2.0))
-        painter.setBrush(QBrush(QColor("#ffca28")))
-        for point in axis_handles(cand):
-            painter.drawEllipse(QPointF(*point), radius, radius)
+        handles = list(axis_handles(cand))
+        for i, point in enumerate(handles):
+            pinned = (i == 0 and part.pin_start) or (i == len(handles) - 1 and part.pin_end)
+            color = "#26c6da" if pinned else "#ffca28"
+            painter.setPen(pen(color, 2.5 if pinned else 2.0))
+            painter.setBrush(QBrush(QColor(color)))
+            size = radius * (1.6 if pinned else 1.0)
+            painter.drawEllipse(QPointF(*point), size, size)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         stroke = self.win._split_stroke
         if len(stroke) >= 2:
@@ -524,6 +554,9 @@ class MainWindow(QMainWindow):
         self.draft_highlight = None
         self.draft_tool = "select"
         self._drag_handle = None
+        self._press_at = None
+        self._drag_moved = False
+        self._press_shift = False
         self._split_stroke = []
         self._brush_points = []
         self._part_edges = {}
@@ -942,6 +975,7 @@ class MainWindow(QMainWindow):
             if part.status != "excluded" and not part.hold_status:
                 part.status = fit.status if fit.candidates else "unresolved"
             self.draft.choose(part)
+            self.draft.seat_joins(part, self.model.edge_map)
         self.draft.preview_results()
         self._draft_changed()
         self._fit_next(job_id)
@@ -1012,7 +1046,7 @@ class MainWindow(QMainWindow):
         self.draft.preview_results()
         self._draft_changed()
 
-    def draft_press(self, p):
+    def draft_press(self, p, shift=False):
         """Handle a click in the draft. Returns True when the stroke tools should not start."""
         part = self.selected_draft_part()
         if self.draft_tool == "split" and part is not None:
@@ -1028,17 +1062,28 @@ class MainWindow(QMainWindow):
         handle = self._handle_at(part, p) if part is not None and not part.locked else None
         if handle is not None:
             self._drag_handle = handle
+            self._press_at = p
+            self._drag_moved = False
+            self._press_shift = shift
             return True
-        index = self.canvas._draft_at(p)
-        if part is not None and part.status == "unresolved" and index == self.draft_highlight:
-            self._saved_edge_map = self.model.edge_map
-            self.model.edge_map = self.part_edges(part)
-            return False  # let the canvas start the three strokes
-        self.highlight_draft(index)
+        if part is not None and part.status == "unresolved":
+            index = self.canvas._draft_at(p)
+            if index == self.draft_highlight:
+                self._saved_edge_map = self.model.edge_map
+                self.model.edge_map = self.part_edges(part)
+                return False  # let the canvas start the three strokes
+            return True
+        # The list chooses the part. A click on the photo edits that part only,
+        # so an overlapping neighbor cannot steal the join.
+        if part is None:
+            self.highlight_draft(self.canvas._draft_at(p))
         return True
 
     def draft_move(self, p):
         if self._drag_handle is not None:
+            if not self._drag_moved and np.linalg.norm(p - self._press_at) < 4:
+                return
+            self._drag_moved = True
             self._move_handle(p)
             return
         if self._split_stroke:
@@ -1050,10 +1095,16 @@ class MainWindow(QMainWindow):
                 self._brush_points.append(p)
                 self._paint_now()
             return
-        self.highlight_draft(self.canvas._draft_at(p), from_hover=True)
 
     def draft_release(self):
         if self._drag_handle is not None:
+            part = self.selected_draft_part()
+            if not self._drag_moved:
+                self._toggle_pin(self._drag_handle, shift=getattr(self, "_press_shift", False))
+            elif part is not None:
+                self._sync_attachment_seam(part, self._drag_handle)
+                remember_surface(self.draft, part)
+                self.draft.preview_results()
             self._drag_handle = None
             self.draft.preview_results()
             self._draft_changed()
@@ -1069,13 +1120,18 @@ class MainWindow(QMainWindow):
         if cand is None:
             return None
         reach = 10.0 / max(self.canvas.zoom, 0.2)
+        # Nearest handle wins. The profile stroke s3 sits close to the axis
+        # start, and a click on the yellow end must pin that join.
+        best, best_d = None, reach
         for name, point in (("s1", cand.s1), ("s2", cand.s2), ("s3", cand.s3)):
-            if np.linalg.norm(np.asarray(point) - p) <= reach:
-                return name
+            dist = float(np.linalg.norm(np.asarray(point) - p))
+            if dist <= best_d:
+                best, best_d = name, dist
         for i, point in enumerate(axis_handles(cand)):
-            if np.linalg.norm(point - p) <= reach:
-                return f"axis {i}"
-        return None
+            dist = float(np.linalg.norm(point - p))
+            if dist <= best_d:
+                best, best_d = f"axis {i}", dist
+        return best
 
     def _move_handle(self, p):
         part = self.selected_draft_part()
@@ -1100,17 +1156,10 @@ class MainWindow(QMainWindow):
             else:
                 axis = [np.asarray(q, float) for q in cand.axis]
                 j = int(np.argmin([np.linalg.norm(q - handles[i]) for q in axis]))
-                delta = np.asarray(p, float) - axis[j]
-                if i == 0 or j == 0:
-                    axis[0] = axis[0] + delta
-                    self._shift_profile(cand, delta)
-                elif i == len(handles) - 1 or j == len(axis) - 1:
-                    axis[-1] = axis[-1] + delta
-                else:
-                    for k in range(len(axis)):
-                        weight = max(0.0, 1.0 - abs(k - j) / 4.0)
-                        axis[k] = axis[k] + weight * delta
-                cand.axis = [tuple(q) for q in axis]
+                moved = reshape_axis(axis, j, p, part.pin_start, part.pin_end)
+                if j == 0:
+                    self._shift_profile(cand, moved[0] - axis[0])
+                cand.axis = [tuple(q) for q in moved]
         if self.draft.rebuild(part, self.part_edges(part)):
             self.draft.preview_results()
             self.canvas.update()
@@ -1121,6 +1170,79 @@ class MainWindow(QMainWindow):
         cand.s1 = tuple(np.asarray(cand.s1, float) + delta)
         cand.s2 = tuple(np.asarray(cand.s2, float) + delta)
         cand.s3 = tuple(np.asarray(cand.s3, float) + delta)
+
+    def _toggle_pin(self, which, shift=False):
+        part = self.selected_draft_part()
+        if part is None or not which.startswith("axis"):
+            return
+        handles = list(axis_handles(part.chosen_candidate)) if part.chosen_candidate else []
+        i = int(which.split()[1])
+        if len(handles) == 0 or (i != 0 and i != len(handles) - 1):
+            return
+        end = 0 if i == 0 else 1
+        name = "attach_start" if end == 0 else "attach_end"
+        att = getattr(part, name) or {}
+        if shift:
+            setattr(part, name, {"state": "free"})
+            if end == 0:
+                part.pin_start = False
+            else:
+                part.pin_end = False
+            self.statusBar().showMessage("This end is free.", 4000)
+            return
+        if att.get("state") == "review":
+            att["state"] = "attached"
+            if end == 0:
+                part.pin_start = True
+            else:
+                part.pin_end = True
+            parent = self.draft.part(att.get("target") or part.parent)
+            if parent is not None:
+                parent.locked = True
+            self.statusBar().showMessage("Attached this join. The other part stays fixed.", 4000)
+            return
+        if att.get("state") not in ("attached", "proposed") and not end_is_join(part, end, self.draft):
+            self.statusBar().showMessage("That end does not meet another part, so it cannot be pinned.", 4000)
+            return
+        if end == 0:
+            part.pin_start = not part.pin_start
+            pinned = part.pin_start
+        else:
+            part.pin_end = not part.pin_end
+            pinned = part.pin_end
+        parent = self.draft.part(att.get("target") or part.parent)
+        if pinned and parent is not None:
+            parent.locked = True
+        word = "Pinned" if pinned else "Unpinned"
+        self.statusBar().showMessage(f"{word} this join. The other part stays fixed.", 4000)
+
+    def _sync_attachment_seam(self, part, which):
+        if part.chosen_candidate is None or not which.startswith("axis"):
+            return
+        handles = list(axis_handles(part.chosen_candidate))
+        i = int(which.split()[1])
+        if not handles or (i != 0 and i != len(handles) - 1):
+            return
+        name = "attach_start" if i == 0 else "attach_end"
+        att = getattr(part, name) or {}
+        if att.get("state") not in ("attached", "review", "proposed"):
+            return
+        tip = part.chosen_candidate.axis[0 if i == 0 else -1]
+        att["seam"] = [float(tip[0]), float(tip[1])]
+        att["at"] = list(att["seam"])
+
+    def nudge_draft_end_depth(self, part_id, end, delta):
+        """Move one axis end in depth. The other end keeps its depth."""
+        part = self.draft.part(part_id) if self.draft else None
+        if part is None or part.locked:
+            return
+        depths = [float(v) for v in (part.end_depth or [0.0, 0.0])]
+        while len(depths) < 2:
+            depths.append(0.0)
+        depths[0 if end == 0 else 1] += float(delta)
+        part.end_depth = depths
+        self.draft.preview_results()
+        self._draft_changed()
 
     def toggle_draft_lock(self):
         part = self.selected_draft_part()
@@ -1157,7 +1279,7 @@ class MainWindow(QMainWindow):
         part = self.selected_draft_part()
         if part is None or not part.mask.any():
             return
-        refresh_contacts(self.draft)
+        refresh_contacts(self.draft, edge_map=self.model.edge_map)
         self.draft.fit(part, self.model.edge_map)
         self.draft.preview_results()
         self._draft_changed()
@@ -1178,7 +1300,7 @@ class MainWindow(QMainWindow):
             id=new_part_id(), mask=pieces[1], color=extra, anchor=label_point(pieces[1]),
         )
         self.draft.parts.append(new)
-        refresh_contacts(self.draft)
+        refresh_contacts(self.draft, edge_map=self.model.edge_map)
         self.draft.fit(part, self.model.edge_map)
         self.draft.fit(new, self.model.edge_map)
         self.draft.preview_results()
@@ -1196,7 +1318,7 @@ class MainWindow(QMainWindow):
         part.anchor = label_point(part.mask)
         self._part_edges.pop(part.id, None)
         self.draft.parts = [p for p in self.draft.parts if p is not other]
-        refresh_contacts(self.draft)
+        refresh_contacts(self.draft, edge_map=self.model.edge_map)
         self.draft.fit(part, self.model.edge_map)
         self.draft.preview_results()
         self.draft_highlight = self.draft.index_of(part.id)
@@ -1220,7 +1342,7 @@ class MainWindow(QMainWindow):
         color = max((part.color for part in self.draft.parts), default=-1) + 1
         part = ProposedPart(id=new_part_id(), mask=mask, color=color, anchor=label_point(mask))
         self.draft.parts.append(part)
-        refresh_contacts(self.draft)
+        refresh_contacts(self.draft, edge_map=self.model.edge_map)
         self.draft.fit(part, self.model.edge_map)
         self.draft.preview_results()
         self.draft_highlight = self.draft.index_of(part.id)
@@ -1300,6 +1422,10 @@ class MainWindow(QMainWindow):
         else:
             part.prev_status = part.status
             part.status = "excluded"
+        from .attachments import invalidate_attachments
+        if part.status == "excluded":
+            invalidate_attachments(self.draft, part.id)
+        refresh_contacts(self.draft, edge_map=self.model.edge_map)
         self.draft.preview_results()
         self._draft_changed()
 

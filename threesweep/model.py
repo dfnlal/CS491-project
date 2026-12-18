@@ -21,6 +21,7 @@ from .edges import EdgeMap, load_image_alpha
 from .gameready import LOD_LEVELS, lod_args, part_colliders
 from .geometry import normalize, rotation_between
 from .mesh import part_mesh, transform_vertices
+from .attachments import place_attachments
 from .sweep import SweepOptions, build_primitive
 from .texture import filled_texture
 
@@ -71,6 +72,13 @@ class PartSpec:
     parent: str = ""  # id of the part it is attached to
     locked: bool = False
     depth_offset: float = 0.0  # extra depth after attachment, from a side-view drag
+    pin_start: bool = False  # the axis start stays put while the other end is dragged
+    pin_end: bool = False
+    end_depth: list = field(default_factory=lambda: [0.0, 0.0])  # extra depth at each axis end
+    hold_ends: bool = False
+    # one attachment per endpoint: free, proposed, review, or attached
+    attach_start: dict = field(default_factory=dict)
+    attach_end: dict = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data):
@@ -90,6 +98,7 @@ class PartSpec:
             radius_mode=self.radius_mode,
             flip_depth=self.flip_depth,
             flat_curves=self.flat_curves,
+            hold_ends=self.hold_ends,
         )
 
     def to_dict(self):
@@ -97,7 +106,7 @@ class PartSpec:
         for key in ("s1", "s2", "s3"):
             d[key] = [float(x) for x in d[key]]
         d["axis"] = [[float(x), float(y)] for x, y in d["axis"]]
-        for key in ("translate", "rotate", "scale"):
+        for key in ("translate", "rotate", "scale", "end_depth"):
             d[key] = [float(x) for x in d[key]]
         return d
 
@@ -283,8 +292,10 @@ class Model:
     def _attach(self, spec, result, built, earlier):
         parent = built.get(spec.parent) if spec.parent else None
         attach_depth(result, earlier, parent=parent)
+        place_attachments(result, spec, built, hollow=spec.hollow, wall=spec.wall)
         if spec.depth_offset:
             result.centers[:, 2] += float(spec.depth_offset)
+        apply_end_depth(result, spec.end_depth)
 
     def _with_dependants(self, changed_ids):
         need = set(changed_ids)
@@ -292,17 +303,32 @@ class Model:
         while grew:
             grew = False
             for spec in self.specs:
-                if spec.parent in need and spec.id not in need:
+                if spec.id in need:
+                    continue
+                if any(target in need for target in self._targets(spec)):
                     need.add(spec.id)
                     grew = True
         return need
+
+    def _targets(self, spec):
+        found = []
+        if spec.parent:
+            found.append(spec.parent)
+        for att in (spec.attach_start, spec.attach_end):
+            target = (att or {}).get("target") or ""
+            if target and (att or {}).get("state") in ("attached", "proposed", "review"):
+                found.append(target)
+        return found
 
     def _parent_first(self):
         remaining = list(self.specs)
         ordered, placed = [], set()
         ids = {s.id for s in self.specs}
         while remaining:
-            ready = [s for s in remaining if not s.parent or s.parent in placed or s.parent not in ids]
+            ready = [
+                s for s in remaining
+                if all(target in placed or target not in ids for target in self._targets(s))
+            ]
             if not ready:
                 ready = list(remaining)
             for spec in ready:
@@ -395,6 +421,27 @@ class Model:
             if spec.color < 0:
                 spec.color = i
         self.rebuild()
+
+
+def apply_end_depth(result, end_depth):
+    """Add a depth offset that changes from one axis end to the other.
+
+    Dragging one end in the side view moves that end. A pinned other end
+    keeps the depth it already has.
+    """
+    if end_depth is None or len(end_depth) < 2:
+        return
+    start, end = float(end_depth[0]), float(end_depth[1])
+    if start == 0.0 and end == 0.0:
+        return
+    centers = result.centers
+    lengths = np.linalg.norm(np.diff(centers, axis=0), axis=1)
+    distance = np.concatenate([[0.0], np.cumsum(lengths)])
+    if distance[-1] < 1e-6:
+        centers[:, 2] += start
+        return
+    t = distance / distance[-1]
+    centers[:, 2] += (1.0 - t) * start + t * end
 
 
 def attach_depth(result, others, parent=None):

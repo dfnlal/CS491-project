@@ -10,7 +10,8 @@ Implementation plan for [AssetForge-3-Sweep-Pipeline.md](AssetForge-3-Sweep-Pipe
 - [x] Phase 4: Draft in the app (first visible milestone), done 2026-12-18
 - [x] Phase 5: Review and correction, done 2026-12-18
 - [x] Phase 6: Assemblies (curved axes, joins, selective rebuild, locks), done 2026-12-18
-- [ ] Phase 6b: Pinned join drag
+- [x] Phase 6b: Pinned join drag, done 2026-12-18
+- [x] Rigid surface attachments for joins, done 2026-12-18
 - [ ] Phase 7: Relations (FR18) and surface anchors
 
 ## Why one plan with seven phases
@@ -327,6 +328,10 @@ Let the artist pin one join and drag the other
 - The axis between the ends reshapes smoothly and the parent stays fixed
 - The same rule covers one-join and two-join parts, not only a mug handle
 ```
+
+## Rigid surface attachments
+
+Done 2026-12-18. Each sweep end is free, a reviewable proposal, or attached to a point on one target surface. Suggest parts finds the separate contact patches, matches the ends, and refits the terminal segments so the tube meets the seam. A confirmed join is stored as a target id plus a position along that target and around its section. Phase 7 still owns the table-leg solver and the other FR18 relations.
 
 ## Phase 7: Relations (FR18) and surface anchors
 
