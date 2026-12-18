@@ -76,3 +76,30 @@ def test_draw_cylinder_and_cuboid(qapp, tmp_path):
     win.undo_part()
     assert len(win.model.results) == 1
     win.close()
+
+
+def test_fit_part_to_selection(qapp, tmp_path):
+    import cv2
+
+    scene = synthetic.crate()
+    path = tmp_path / "crate.png"
+    cv2.imwrite(str(path), scene.image)
+    win = MainWindow(str(path))
+    assert not win.fit_act.isEnabled()  # needs an accepted selection
+    win.apply_mask(scene.parts[0].visible_mask)
+    assert win.fit_act.isEnabled()
+
+    win.fit_act.trigger()
+    win.pool.waitForDone()
+    for _ in range(3):
+        QApplication.processEvents()  # deliver the job's result
+    assert len(win.model.results) == 1 and win.model.results[0].kind == "rect"
+    spec = win.model.specs[0]
+    assert spec.source == "proposed" and spec.mask
+    assert "box section" in win.statusBar().currentMessage()
+
+    win.undo_part()
+    assert not win.model.results
+    win.clear_selection()
+    assert not win.fit_act.isEnabled()
+    win.close()

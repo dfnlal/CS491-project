@@ -38,9 +38,10 @@ from PyQt6.QtWidgets import (
 )
 
 from .export import export_frame, export_model, save_scene
+from .fitting import fit_part
 from .gameready import LOD_LEVELS
 from .geometry import project
-from .model import Model, PartSpec, ring_outline_points
+from .model import Model, PartSpec, mask_to_text, ring_outline_points
 from .primitives import ellipse_outline
 from .depth import DepthAnything
 from .segmentation import MobileSam, SegmenterUnavailable
@@ -539,7 +540,13 @@ class MainWindow(QMainWindow):
             "Runs on this computer; the photo is not sent anywhere."
         )
         self.depth_act.triggered.connect(self.suggest_depth)
-        tb.addActions([self.select_act, self.depth_act, self.accept_act, self.reject_act, self.clear_mask_act])
+        self.fit_act = QAction("Fit part to selection (AI)", self)
+        self.fit_act.setToolTip(
+            "Adds a part that matches the accepted selection, without drawing strokes.\n"
+            "For a single straight object, round (a can, a bottle) or box-shaped (a crate)."
+        )
+        self.fit_act.triggered.connect(self.fit_selection)
+        tb.addActions([self.select_act, self.depth_act, self.fit_act, self.accept_act, self.reject_act, self.clear_mask_act])
         self.select_status = QLabel()
         tb.addWidget(self.select_status)
         self.update_selection_actions()
@@ -550,6 +557,7 @@ class MainWindow(QMainWindow):
         self.accept_act.setEnabled(self.suggestion is not None or bool(self.depth_suggestion))
         self.reject_act.setEnabled(bool(self.canvas.clicks) or bool(self.depth_suggestion))
         self.clear_mask_act.setEnabled(self.model.mask is not None)
+        self.fit_act.setEnabled(self.model.mask is not None)
 
     def toggle_selecting(self, on):
         if on and not (self.require_image() and self.load_segmenter()):
@@ -689,6 +697,46 @@ class MainWindow(QMainWindow):
         self.select_status.setText("")
         self.update_selection_actions()
         self.canvas.update()
+
+    def fit_selection(self):
+        """Add a part fitted to the accepted selection (fitting.py)."""
+        if not self.require_image() or self.model.mask is None:
+            return
+        self.select_act.setChecked(False)
+        self.drop_suggestion()
+        self.job_id += 1
+        job = BackgroundJob(self.job_id, fit_part, self.model.mask, self.model.edge_map)
+        job.signals.done.connect(self.fit_ready)
+        job.signals.failed.connect(self.fit_failed)
+        self.jobs[self.job_id] = job.signals
+        self.select_status.setText(" Fitting a part to the selection...")
+        self.pool.start(job)
+
+    def fit_ready(self, job_id, fit):
+        self.jobs.pop(job_id, None)
+        if job_id != self.job_id:
+            return
+        self.select_status.setText("")
+        if fit.status == "unresolved":
+            self.statusBar().showMessage("No round or box shape fits the selection. Draw this part by hand.", 8000)
+            return
+        best = fit.best
+        spec = PartSpec(**best.spec_fields(), source="proposed", mask=mask_to_text(self.model.mask))
+        try:
+            self.model.add_part(spec)
+        except ValueError as err:
+            self.statusBar().showMessage(f"Part not added: {err}", 5000)
+            return
+        self.parts_changed()
+        note = " Another shape fits almost as well; check it in Show 3D." if fit.status == "review" else ""
+        self.statusBar().showMessage(
+            f"Added a part: {best.label()} (covers {best.metrics['iou']:.0%} of the selection).{note}", 10000
+        )
+
+    def fit_failed(self, job_id, message):
+        self.jobs.pop(job_id, None)
+        if job_id == self.job_id:
+            self.select_status.setText(f" Fitting failed: {message}")
 
     def accept_selection(self):
         if self.suggestion is None:

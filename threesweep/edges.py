@@ -54,6 +54,7 @@ def load_image_alpha(path, max_size=1600):
 
 
 BACKDROPS = np.array([[255, 255, 255], [0, 0, 0], [128, 128, 128]], float)
+FINE_EDGES = 0.5  # threshold of EdgeMap.fine_edges, relative to the main edges
 
 
 def composite_over_flat(bgr, alpha):
@@ -76,6 +77,7 @@ class EdgeMap:
         otsu, _ = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         high = max(float(otsu), 20.0) / max(sensitivity, 1e-3)
         self.edges = cv2.Canny(blurred, 0.5 * high, high, L2gradient=True) > 0
+        self.blurred, self.high, self._fine = blurred, high, None
         # Canny edges are 1 px thin; a ray stepping half a pixel can slip
         # between diagonal pixels, so hits are tested on a slightly thicker mask.
         self.hit_mask = cv2.dilate(self.edges.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
@@ -106,6 +108,15 @@ class EdgeMap:
         self.hit_mask |= thick
         self.mask = mask.astype(bool)
         self.reach = cv2.dilate(m, np.ones((2 * margin + 1,) * 2, np.uint8)) > 0
+
+    def fine_edges(self):
+        """Edges at a lower threshold, including softer ones such as the rim
+        of a can's top against its side. For reading a part's shape (fitting),
+        not for snapping, where they would catch on shading."""
+        if self._fine is None:
+            high = FINE_EDGES * self.high
+            self._fine = cv2.Canny(self.blurred, 0.5 * high, high, L2gradient=True) > 0
+        return self._fine
 
     def _on_object(self, p):
         x, y = int(round(p[0])), int(round(p[1]))

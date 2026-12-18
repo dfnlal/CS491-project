@@ -5,7 +5,7 @@ Implementation plan for [AssetForge-3-Sweep-Pipeline.md](AssetForge-3-Sweep-Pipe
 ## Progress
 
 - [x] Phase 1: Foundations (model, data, fixtures), done 2026-12-18
-- [ ] Phase 2: Stroke inference for straight parts
+- [x] Phase 2: Stroke inference for straight parts, done 2026-12-18
 - [ ] Phase 3: Part proposals
 - [ ] Phase 4: Draft in the app (first visible milestone)
 - [ ] Phase 5: Review and correction

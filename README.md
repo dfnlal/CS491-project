@@ -81,6 +81,17 @@ bu sınıra yapışır ve nesnenin dışındaki kenarları dikkate almaz. Daha �
 yeni sınıra göre yeniden hesaplanır. **Clear selection** seçimi kaldırır. Seçim proje dosyasına
 kaydedilir. Model (MobileSAM, Apache 2.0) bilgisayarda çalışır, fotoğraf hiçbir yere gönderilmez.
 
+### Seçime parça oturtma (AI)
+
+Seçim kabul edildikten sonra **Fit part to selection (AI)** düğmesi, çizgi çizmeden seçime
+uyan bir parça ekler. Program seçimin şeklinden üç çizgiyi kendisi çıkarır. Yuvarlak parçada
+uçtaki elipsi ve ortadan geçen düz ekseni bulur. Kutuda altıgen dış hattı ve görünen yüzü bulur.
+Birkaç yorumu dener ve seçime en iyi oturanı seçer. Durum çubuğu seçilen şekli ve boyut kipini
+yazar (ör. "box section · straight axis · constant size"). Eklenen parça elle çizilmiş gibi
+düzenlenir, `Ctrl+Z` ile geri alınır. Şimdilik tek parçalı, düz eksenli nesneler için: teneke
+kutu, koni biçimli bardak, sandık, şişe gövdesi. Kapaklı şişe gibi birden fazla parçalı bir seçimde
+"No round or box shape fits" der. Parçalara ayırma sonraki adımda geliyor.
+
 ### Derinlik önerisi (AI)
 
 Fotoğraftan her eğik parçanın kameraya doğru mu yoksa ondan uzağa mı eğildiği kesin
@@ -162,6 +173,8 @@ Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
 | `threesweep/mesh.py` | Parçalardan kapalı mesh, fotoğraftan doku koordinatları, parça düzenleme | Bölüm 6 (doku) |
 | `threesweep/gameready.py` | LOD seviyeleri ve fizik collider'ları | Bizim eklememiz |
 | `threesweep/model.py` | Fotoğraf + parçalar, proje dosyası | – |
+| `threesweep/fitting.py` | Bir parçanın bölgesinden üç çizgiyi çıkarma (yuvarlak ve kutu, düz eksen) | Bizim eklememiz |
+| `threesweep/scoring.py` | Aday parçaları görüntüye çizip bölgeyle karşılaştırma ve sıralama | Bizim eklememiz |
 | `threesweep/segmentation.py` | Tıklamayla nesne seçimi (MobileSAM, ONNX Runtime) | – |
 | `threesweep/depth.py` | Derinlik önerisi (Depth Anything V2 Small, ONNX Runtime) | – |
 | `threesweep/texture.py` | Dokuda arka planı nesnenin renkleriyle doldurma | – |
