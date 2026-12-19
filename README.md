@@ -190,13 +190,48 @@ Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
 - **Export** (`.glb` ya da `.obj`): Godot, Unity ve Blender için. Her parça dosyada ayrı bir
   nesne olarak kalır. Model Y yukarı olacak şekilde, 1×1×1 kutuya sığacak boyutta ve
   zemine (Y = 0) oturmuş olarak kaydedilir. Fotoğraf doku olarak eklenir.
-  - Detay seviyesi seçilebilir. "All levels" seçilirse `_LOD0`, `_LOD1`, `_LOD2` diye üç dosya yazılır.
+  - Detay seviyesi seçilebilir. "All levels, one file each" seçilirse `_LOD0`, `_LOD1`, `_LOD2`
+    diye üç dosya yazılır. "All levels in one file (Unity LOD Group)" seçilirse tek dosya yazılır,
+    içindeki nesneler `<parça>_LOD0`, `<parça>_LOD1`, `<parça>_LOD2` adını alır.
   - **Add physics colliders** açıksa:
-    - `.glb` dosyasına `-convcolonly` ile biten collider nesneleri eklenir. **Godot** bunları
-      içe aktarırken otomatik olarak çarpışma şekline çevirir. Blender'da ekstra nesne olarak
+    - Dosyaya (`.glb` ve `.obj`) `-convcolonly` ile biten collider nesneleri eklenir. **Godot**
+      bunları içe aktarırken otomatik olarak çarpışma şekline çevirir. **Unity**'de aynı işi
+      `unity/Editor` klasöründeki betik yapar (aşağıda). Blender'da ekstra nesne olarak
       görünürler, gizlenebilirler.
-    - `<ad>_colliders.json` dosyasına tam kutu/silindir ölçüleri yazılır. Unity gibi motorlarda
-      collider'ları bir script ile eklemek için.
+    - `<ad>_colliders.json` dosyasına tam kutu/silindir ölçüleri yazılır. Collider'ları kendi
+      script'iyle eklemek isteyen motorlar için.
+
+### Unity'de kullanma
+
+1. Depodaki `unity/Editor` klasörünü Unity projesinde `Assets` altına kopyala. Klasörün adı
+   `Editor` kalmalı, Unity editör betiklerini ancak öyle tanır.
+2. Uygulamada **Export**'a bas. Detail için **All levels in one file (Unity LOD Group)** seç,
+   **Add physics colliders** açık kalsın.
+3. Yazılan dosyaları Unity projesinin `Assets` klasörüne at:
+   - `.obj` seçtiysen yanındaki `.mtl`, `_texture.png` ve `_colliders.json` ile birlikte. Unity
+     `.obj` dosyasını kendisi okur, ek paket gerekmez. Collider'lar ve LOD Group doğrudan modelin
+     üstüne gelir.
+   - `.glb` seçtiysen önce Package Manager'dan **glTFast** paketini kur
+     (`com.unity.cloud.gltfast`); Unity `.glb` dosyasını tek başına okuyamaz. glTFast'in içe
+     aldığı model değiştirilemediği için betik yanına `<ad>_physics.prefab` yazar. Sahneye onu koy.
+     Bu prefab `.glb` her değiştiğinde yeniden yazılır, kendi eklemelerini onun bir variant'ında tut.
+4. Model 1×1×1 birime sığar (Unity'de 1 metre), zemine oturur, önü +Z'ye bakar.
+
+Betik (`ThreeSweepImport.cs`) adı `-convcolonly` ile biten her nesneye dışbükey bir
+**Mesh Collider** ekler ve o nesneyi çizilmez yapar; `_LOD0`, `_LOD1`, ... nesnelerinden bir
+**LOD Group** kurar. Collider'lar sabittir. Modelin düşmesi ve itilmesi için köküne bir
+**Rigidbody** ekle.
+
+Çalıştığını denemek için aynı klasördeki `ThreeSweepCheck.cs` kullanılır: Unity'de
+**Tools > 3-Sweep > Check colliders**, ya da komut satırından
+
+```bash
+Unity -batchmode -projectPath <proje> -executeMethod ThreeSweep.ThreeSweepCheck.Run -logFile -
+```
+
+Projedeki her export için collider sayısına ve yerine bakar, modele ışın gönderir, top fırlatır,
+modeli Rigidbody ile zemine bırakır ve sonucu PASS / FAIL diye yazar. Model ile collider'larının
+yan yana bir resmini proje klasöründeki `Checks` klasörüne kaydeder.
 
 ## Kod yapısı
 
@@ -221,6 +256,7 @@ Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
 | `threesweep/depth.py` | Derinlik önerisi (Depth Anything V2 Small, ONNX Runtime) | – |
 | `threesweep/texture.py` | Dokuda arka planı nesnenin renkleriyle doldurma | – |
 | `threesweep/export.py` | GLB / OBJ dışa aktarma | – |
+| `unity/Editor/` | Unity betikleri: export'u içe alırken collider ve LOD Group kurma, collider kontrolü | Bizim eklememiz |
 | `threesweep/app.py` | Çizim arayüzü (PyQt6) | – |
 | `threesweep/view3d.py` | Uygulama içindeki 3D görünüm ve parça düzenleme (pyqtgraph) | – |
 | `threesweep/viewer.py` | Alternatif 3D görüntüleyici (Polyscope) | – |
