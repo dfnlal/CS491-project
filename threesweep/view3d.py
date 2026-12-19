@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListWidget,
+    QMessageBox,
     QPushButton,
     QSlider,
     QVBoxLayout,
@@ -37,6 +38,7 @@ ON_TOP = {
 }
 
 from .gameready import LOD_LEVELS
+from .section_editor import edit_section
 from .texmesh import PhotoTexture, TexturedMesh
 
 
@@ -118,6 +120,10 @@ class View3D(QWidget):
         self.open_box.setToolTip("Profile end: the end where you drew the first two strokes.")
         self.open_box.currentIndexChanged.connect(self.set_open_end)
         grid.addWidget(self.open_box, 7, 2, 1, 2)
+        self.section_button = QPushButton("Edit cross-section...")
+        self.section_button.setToolTip("For free-form parts: change the curve the part was made from.")
+        self.section_button.clicked.connect(self.edit_section)
+        grid.addWidget(self.section_button, 8, 0, 1, 4)
 
         hint = QLabel(
             "Each part is edited on its own: for example, make a table top\n"
@@ -182,7 +188,7 @@ class View3D(QWidget):
         for mesh in meshes:
             verts = to_display(mesh.vertices, self.origin)
             item = TexturedMesh(
-                self.photo, LIGHT, vertexes=verts, faces=mesh.faces, uv=mesh.uv, smooth=mesh.kind == "circle"
+                self.photo, LIGHT, vertexes=verts, faces=mesh.faces, uv=mesh.uv, smooth=mesh.kind != "rect"
             )
             self.view.addItem(item)
             self.items.append(item)
@@ -226,6 +232,7 @@ class View3D(QWidget):
         kinds = [c.kind for c in colliders]
         self.collider_label.setText(
             f"{len(colliders)} colliders: {kinds.count('box')} box, {kinds.count('cylinder')} cylinder"
+            + (f", {kinds.count('convex')} convex" if "convex" in kinds else "")
         )
         for c in colliders:
             item = gl.GLMeshItem(
@@ -267,6 +274,7 @@ class View3D(QWidget):
             else:
                 widget.setCurrentIndex(value)
             widget.blockSignals(False)
+        self.section_button.setEnabled(spec.kind == "free")
         self.update_hollow_widgets(spec)
 
     def update_hollow_widgets(self, spec):
@@ -284,6 +292,20 @@ class View3D(QWidget):
         self.update_hollow_widgets(spec)
         self.update_part(row)
         self.update_lod_labels()
+
+    def edit_section(self):
+        row = self.part_list.currentRow()
+        if not (0 <= row < len(self.model.specs)) or self.model.specs[row].kind != "free":
+            return
+        section = edit_section(self, self.model.specs[row].section)
+        if section is None:
+            return
+        try:
+            self.model.set_section(row, section)
+        except ValueError as err:
+            QMessageBox.warning(self, "3-Sweep", f"Cross-section not changed: {err}")
+            return
+        self.refresh()
 
     def set_hollow(self, on):
         self._edit_spec(hollow=bool(on))
@@ -311,7 +333,7 @@ class View3D(QWidget):
     def update_part(self, row):
         mesh = self.model.part_mesh(row, self.lod)
         verts = to_display(mesh.vertices, self.origin)
-        self.items[row].setMeshData(vertexes=verts, faces=mesh.faces, uv=mesh.uv, smooth=mesh.kind == "circle")
+        self.items[row].setMeshData(vertexes=verts, faces=mesh.faces, uv=mesh.uv, smooth=mesh.kind != "rect")
         self.show_axis(row)
         self.draw_colliders()
 

@@ -24,7 +24,7 @@ MIN_TILT = 0.2
 
 @dataclass
 class Profile:
-    kind: str  # "circle" or "rect"
+    kind: str  # "circle", "rect" or "free" (see freeform.py)
     center: np.ndarray  # (3,) world position of the profile center
     axis: np.ndarray  # (3,) unit normal of the profile = sweep direction
     u: np.ndarray  # (3,) unit vector in the profile plane
