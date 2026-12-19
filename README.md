@@ -104,6 +104,19 @@ arkada tekrarlanır ve yazılar düz okunur; **View > Mirror texture on the back
 gibi aynalanır (yanlarda dikiş görünmez, yazılar ters okunur). 3D pencere dokuyu piksel piksel
 çizer, bu yüzden yazılar fotoğraftaki kadar nettir.
 
+### Serbest kesitler
+
+Kesiti daire ya da dikdörtgen olmayan parçalar için **Primitive: Free-form** seçilir. Açılan
+pencerede kesit, kontrol noktalarından geçen kapalı bir eğri (B-spline) olarak çizilir:
+noktalar sürüklenir, eğriye çift tıklayınca nokta eklenir, noktaya sağ tıklayınca silinir.
+**Mirror across the dashed line** açıkken sağ yarı sol yarıyı izler. Kendini kesen bir eğri kabul edilmez.
+
+Parça sonra silindir gibi üç adımda çizilir: ilk çizgi kesitin **genişliğini**, ikincisi
+**eğimini** (ucun ne kadar açık göründüğünü), üçüncüsü ekseni verir. Taşıma, içini boşaltma, LOD, collider,
+kaydetme ve dışa aktarma diğer parçalardaki gibi çalışır. Kesit sonradan 3D görünümdeki
+**Edit cross-section...** düğmesiyle değiştirilebilir. İçi boş parçada dar bir boyun varsa
+duvar, iç boşluk bölünmeyecek kadar inceltilir.
+
 ### 3D görünüm ve düzenleme
 
 **Show 3D** (`Ctrl+3`) modeli ayrı bir pencerede gösterir. Listeden bir parça seçip
@@ -143,12 +156,20 @@ Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
   nesne olarak kalır. Model Y yukarı olacak şekilde, 1×1×1 kutuya sığacak boyutta ve
   zemine (Y = 0) oturmuş olarak kaydedilir. Fotoğraf doku olarak eklenir.
   - Detay seviyesi seçilebilir. "All levels" seçilirse `_LOD0`, `_LOD1`, `_LOD2` diye üç dosya yazılır.
+  - **Merge parts into one closed mesh** açıksa bütün parçalar tek bir kapalı mesh'te birleştirilir
+    ve içeride kalan yüzeyler silinir. Proje dosyası parçaları ayrı tutmaya devam eder. Birbirine
+    değmeyen parçalar varsa program bunu söyler. Manifold kütüphanesini (Apache 2.0) kullanır.
   - **Add physics colliders** açıksa:
     - `.glb` dosyasına `-convcolonly` ile biten collider nesneleri eklenir. **Godot** bunları
       içe aktarırken otomatik olarak çarpışma şekline çevirir. Blender'da ekstra nesne olarak
       görünürler, gizlenebilirler.
-    - `<ad>_colliders.json` dosyasına tam kutu/silindir ölçüleri yazılır. Unity gibi motorlarda
+    - `<ad>_colliders.json` dosyasına tam kutu/silindir ölçüleri (serbest kesitte dışbükey
+      parçaların köşeleri) yazılır. Unity gibi motorlarda
       collider'ları bir script ile eklemek için.
+
+Kaydedilmemiş parça varken yeni fotoğraf ya da proje açmak, bütün parçaları silmek veya pencereyi
+kapatmak isteyince program önce sorar. Bozuk bir dosya ya da dolu bir disk açık olan işi bozmaz.
+Kaydetme yarıda kalırsa eski proje dosyası olduğu gibi durur.
 
 ## Kod yapısı
 
@@ -158,6 +179,10 @@ Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
 | `threesweep/edges.py` | Fotoğrafı açma, Canny kenarları, kenara yapışma (ray casting) | Bölüm 3–4 |
 | `threesweep/primitives.py` | İlk iki çizgiden 3D daire ya da dikdörtgen profil | Bölüm 4 "Profile", Ek A |
 | `threesweep/sweep.py` | Profili eksen boyunca taşıma ve kenarlara yapıştırma, boyut kısıtları | Bölüm 4 "Sweeping" |
+| `threesweep/freeform.py` | Serbest kesitler: B-spline eğri, kapak, duvar, LOD ve collider kuralları | Bizim eklememiz |
+| `threesweep/section_editor.py` | Serbest kesit düzenleyicisi (PyQt6) | – |
+| `threesweep/union.py` | Dışa aktarırken parçaları tek kapalı mesh'te birleştirme (Manifold) | Bizim eklememiz |
+| `threesweep/files.py` | Güvenli kaydetme, kaydedilmemiş değişikliği bulma | – |
 | `threesweep/mesh.py` | Parçalardan kapalı mesh, fotoğraftan doku koordinatları, parça düzenleme | Bölüm 6 (doku) |
 | `threesweep/gameready.py` | LOD seviyeleri ve fizik collider'ları | Bizim eklememiz |
 | `threesweep/model.py` | Fotoğraf + parçalar, proje dosyası | – |
@@ -204,5 +229,4 @@ bilgisayarlarda **View > Show 3D in Polyscope** ile o görüntüleyici de açıl
 1. Gerçek fotoğraflarla deneme (sade arka plan, net kenarlar), çıkan sorunları not etme
 2. Perspektif kamera ve bakış açısı ayarı
 3. Parçalar arası kısıt optimizasyonu (Bölüm 5): masa bacaklarının paralel olması gibi
-4. Yeni özellikler: SAM ile nesne seçimi, monodepth ile derinlik önerisi, parçaları tek
-   kapalı mesh'te birleştirme, Godot/Blender eklentisi
+4. Yeni özellikler: SAM ile nesne seçimi, monodepth ile derinlik önerisi, Godot/Blender eklentisi

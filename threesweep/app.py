@@ -37,6 +37,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .files import parts_in_file, work_state
+from .freeform import placed_outline
 from .export import export_frame, export_model, save_scene
 from .gameready import LOD_LEVELS
 from .geometry import project
@@ -44,13 +46,15 @@ from .model import Model, PartSpec, ring_outline_points
 from .primitives import ellipse_outline
 from .depth import DepthAnything
 from .segmentation import MobileSam, SegmenterUnavailable
+from .section_editor import edit_section
+from .union import MergeError, merge_parts
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PART_COLORS = ["#4fc3f7", "#ffb74d", "#81c784", "#e57373", "#ba68c8", "#fff176", "#4db6ac", "#f06292"]
 
 IDLE, PROFILE, MINOR, READY, SWEEP = range(5)
 HINTS = {
-    IDLE: "Step 1/3 - press and drag across the part (cylinder: its width at one end; cuboid: one base edge).",
+    IDLE: "Step 1/3 - press and drag across the part (cylinder: its width at one end; cuboid: one base edge; free-form: its width).",
     PROFILE: "Step 1/3 - release to finish the first profile line.",
     MINOR: "Step 2/3 - move the mouse to shape the profile, then click.",
     READY: "Step 3/3 - press and drag along the part's axis.",
@@ -343,11 +347,15 @@ class Canvas(QWidget):
         painter.drawLine(QPointF(*self.s1), QPointF(*self.s2))
         if self.state in (MINOR, READY, SWEEP) and self.s3 is not None:
             painter.setPen(pen("#69f0ae", 2.0))
-            if kind == "circle":
+            if kind != "rect":
                 c = 0.5 * (self.s1 + self.s2)
                 painter.drawLine(QPointF(*c), QPointF(*self.s3))
                 painter.setPen(pen("#448aff", 2.0))
-                painter.drawPolyline(polygon(ellipse_outline(self.s1, self.s2, self.s3)))
+                outline = (
+                    ellipse_outline(self.s1, self.s2, self.s3) if kind == "circle"
+                    else placed_outline(self.s1, self.s2, self.s3, self.win.section)
+                )
+                painter.drawPolyline(polygon(outline))
             else:
                 painter.drawLine(QPointF(*self.s2), QPointF(*self.s3))
                 s4 = self.s1 + (self.s3 - self.s2)
@@ -373,9 +381,15 @@ class ExportDialog(QDialog):
         self.colliders = QCheckBox("Add physics colliders")
         self.colliders.setChecked(True)
         layout.addRow(self.colliders)
+        self.merge = QCheckBox("Merge parts into one closed mesh")
+        self.merge.setToolTip("For engines and tools that need a single object. Surfaces inside the model are removed.")
+        layout.addRow(self.merge)
+        merge_note = QLabel("Part-level editing is kept in the project file, not in the merged file.")
+        merge_note.setStyleSheet("color: #888;")
+        layout.addRow(merge_note)
         note = QLabel(
             "Godot builds the collision shapes automatically on import.\n"
-            "For other engines, exact boxes and cylinders are saved to *_colliders.json\n"
+            "For other engines, the collider shapes are saved to *_colliders.json\n"
             "(.obj files get only the json)."
         )
         note.setStyleSheet("color: #888;")
@@ -388,7 +402,7 @@ class ExportDialog(QDialog):
     def values(self):
         i = self.detail.currentIndex()
         levels = list(range(len(LOD_LEVELS))) if i == len(LOD_LEVELS) else [i]
-        return levels, self.colliders.isChecked()
+        return levels, self.colliders.isChecked(), self.merge.isChecked()
 
 
 class MainWindow(QMainWindow):
@@ -396,6 +410,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("3-Sweep")
         self.model = Model()
+        self.section = []  # cross-section for new free-form parts
+        self.saved_state = None  # what the project file on disk holds, see files.work_state
         self.segmenter = None
         self.suggestion = None
         self.depth_model = None
@@ -469,9 +485,14 @@ class MainWindow(QMainWindow):
 
         tb.addWidget(QLabel(" Primitive: "))
         self.kind_box = QComboBox()
-        self.kind_box.addItems(["Cylinder", "Cuboid"])
-        self.kind_box.currentIndexChanged.connect(lambda _: self.canvas.reset_stroke())
+        self.kind_box.addItems(["Cylinder", "Cuboid", "Free-form"])
+        self.kind_box.currentIndexChanged.connect(self.kind_changed)
         tb.addWidget(self.kind_box)
+        self.section_act = QAction("Edit cross-section...", self)
+        self.section_act.setToolTip("Draws the closed curve that new free-form parts use as their cross-section.")
+        self.section_act.triggered.connect(self.edit_section)
+        self.section_act.setVisible(False)
+        tb.addAction(self.section_act)
 
         self.straight_box = QCheckBox("Straight axis")
         tb.addWidget(self.straight_box)
@@ -710,7 +731,22 @@ class MainWindow(QMainWindow):
     # --- state for the canvas -------------------------------------------
 
     def kind(self):
-        return "circle" if self.kind_box.currentIndex() == 0 else "rect"
+        return ("circle", "rect", "free")[self.kind_box.currentIndex()]
+
+    def kind_changed(self, _index):
+        free = self.kind() == "free"
+        self.section_act.setVisible(free)
+        self.canvas.reset_stroke()
+        if free and not self.section:
+            self.edit_section()
+
+    def edit_section(self):
+        section = edit_section(self, self.section)
+        if section is not None:
+            self.section = section
+        elif not self.section:  # cancelled before there was any curve
+            self.kind_box.setCurrentIndex(0)
+        self.canvas.reset_stroke()
 
     def part_options(self):
         return {
@@ -718,6 +754,7 @@ class MainWindow(QMainWindow):
             "radius_mode": ("free", "constant", "linear")[self.radius_box.currentIndex()],
             "flip_depth": self.flip_box.isChecked(),
             "flat_curves": self.flat_box.isChecked(),
+            "section": [list(p) for p in self.section] if self.kind() == "free" else [],
         }
 
     def show_hint(self, text):
@@ -740,7 +777,34 @@ class MainWindow(QMainWindow):
             return False
         return True
 
+    def has_unsaved_parts(self):
+        return bool(self.model.specs) and work_state(self.model) != self.saved_state
+
+    def ask_unsaved(self, question):
+        """"save", "discard" or "cancel"."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Unsaved parts")
+        box.setIcon(QMessageBox.Icon.Warning)
+        n = len(self.model.specs)
+        box.setText(f"{n} part{'s are' if n != 1 else ' is'} not saved in a project file.")
+        box.setInformativeText(question)
+        save = box.addButton("Save project...", QMessageBox.ButtonRole.AcceptRole)
+        discard = box.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
+        box.setDefaultButton(save)
+        box.setEscapeButton(box.addButton(QMessageBox.StandardButton.Cancel))
+        box.exec()
+        return {save: "save", discard: "discard"}.get(box.clickedButton(), "cancel")
+
+    def may_discard_parts(self, question):
+        """NFR23: True when nothing would be lost, or the user agreed to lose it."""
+        if not self.has_unsaved_parts():
+            return True
+        answer = self.ask_unsaved(question)
+        return self.save_project() if answer == "save" else answer == "discard"
+
     def open_image(self):
+        if not self.may_discard_parts("Save them before opening another photo?"):
+            return
         path, _ = QFileDialog.getOpenFileName(
             self, "Open photo", str(PROJECT_ROOT / "samples"), "Images (*.png *.jpg *.jpeg *.bmp *.webp)"
         )
@@ -769,8 +833,9 @@ class MainWindow(QMainWindow):
             return
         try:
             self.model.load_image(path, self.sens_slider.value() / 10)
-        except ValueError as err:
-            QMessageBox.warning(self, "3-Sweep", str(err))
+        except (OSError, ValueError, cv2.error) as err:  # cv2.error: e.g. an empty file
+            reason = "the file is empty or is not an image" if isinstance(err, cv2.error) else err
+            QMessageBox.warning(self, "3-Sweep", f"Could not open photo: {reason}")
             return
         self.select_act.setChecked(False)
         self.drop_suggestion()
@@ -778,6 +843,8 @@ class MainWindow(QMainWindow):
         self.parts_changed()
 
     def open_project(self):
+        if not self.may_discard_parts("Save them before opening another project?"):
+            return
         path, _ = QFileDialog.getOpenFileName(
             self, "Open project", str(PROJECT_ROOT / "samples"), "3-Sweep project (*.json)"
         )
@@ -787,11 +854,28 @@ class MainWindow(QMainWindow):
     def load_project(self, path):
         if not self.confirm_image_rights():
             return
+        # Read into a separate model first, so that a damaged file (which can
+        # fail in any way, at any point) leaves the current work as it is.
+        opened = Model()
         try:
-            self.model.load(path)
-        except (OSError, ValueError, KeyError) as err:
-            QMessageBox.warning(self, "3-Sweep", f"Could not open project: {err}")
+            opened.load(path)
+            opened.part_meshes()
+            in_file = parts_in_file(path)
+            lost = in_file - len(opened.results)
+            if lost and not opened.results:
+                raise ValueError("none of its parts could be read")
+        except Exception as err:
+            reason = str(err) if isinstance(err, (OSError, ValueError)) else f"unexpected content ({err})"
+            QMessageBox.warning(self, "3-Sweep", f"Could not open project: {reason}")
             return
+        vars(self.model).update(vars(opened))
+        self.saved_state = work_state(self.model)
+        if lost > 0:
+            QMessageBox.warning(
+                self, "3-Sweep",
+                f"{lost} of the {in_file} parts in this project could not be read and are missing.\n\n"
+                "The file itself is unchanged. Save under another name to keep it that way.",
+            )
         self.select_act.setChecked(False)
         self.drop_suggestion()
         self.sens_slider.setValue(round(self.model.sensitivity * 10))
@@ -801,13 +885,21 @@ class MainWindow(QMainWindow):
         self.parts_changed()
 
     def save_project(self):
+        """Returns True if the project is now on the disk."""
         if not self.require_image():
-            return
+            return False
         default = str(Path(self.model.image_path).with_suffix(".json"))
         path, _ = QFileDialog.getSaveFileName(self, "Save project", default, "3-Sweep project (*.json)")
-        if path:
+        if not path:
+            return False
+        try:
             self.model.save(path)
-            self.statusBar().showMessage(f"Saved {path}", 4000)
+        except OSError as err:
+            QMessageBox.warning(self, "3-Sweep", f"Could not save the project: {err}\n\nYour parts are still open.")
+            return False
+        self.saved_state = work_state(self.model)
+        self.statusBar().showMessage(f"Saved {path}", 4000)
+        return True
 
     def undo_part(self):
         self.model.remove_last()
@@ -816,6 +908,8 @@ class MainWindow(QMainWindow):
             self.parts_changed()
 
     def clear_parts(self):
+        if not self.may_discard_parts("Save them before deleting all parts?"):
+            return
         self.model.clear()
         self.canvas.reset_stroke()
         if self.model.image is not None:
@@ -870,7 +964,11 @@ class MainWindow(QMainWindow):
             return
         folder = Path(tempfile.mkdtemp(prefix="threesweep_"))
         scene = folder / "scene.npz"
-        save_scene(scene, self.model.part_meshes(), self.model.texture_image())
+        try:
+            save_scene(scene, self.model.part_meshes(), self.model.texture_image())
+        except OSError as err:
+            QMessageBox.warning(self, "3-Sweep", f"Could not open the Polyscope viewer: {err}")
+            return
         out = Path(self.model.image_path).with_name(Path(self.model.image_path).stem + "_edited.glb")
         proc = subprocess.Popen(
             [sys.executable, "-m", "threesweep.viewer", str(scene), "--out", str(out)], cwd=str(PROJECT_ROOT)
@@ -887,7 +985,7 @@ class MainWindow(QMainWindow):
         dialog = ExportDialog(self, self.model)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        levels, with_colliders = dialog.values()
+        levels, with_colliders, merge = dialog.values()
         default = str(Path(self.model.image_path).with_suffix(".glb"))
         path, _ = QFileDialog.getSaveFileName(
             self, "Export model", default, "glTF binary (*.glb);;Wavefront OBJ (*.obj)"
@@ -897,20 +995,34 @@ class MainWindow(QMainWindow):
         path = Path(path)
         colliders = self.model.colliders() if with_colliders else None
         frame = export_frame(self.model.part_meshes(0))  # same placement for every LOD file
-        written = []
+        written, pieces = [], 1
         texture = self.model.texture_image()
         try:
             for lod in levels:
                 target = path if len(levels) == 1 else path.with_name(f"{path.stem}_{LOD_LEVELS[lod].name}{path.suffix}")
-                written += export_model(target, self.model.part_meshes(lod), texture, colliders, frame)
+                meshes = self.model.part_meshes(lod)
+                if merge:
+                    merged = merge_parts(meshes, path.stem)
+                    meshes, pieces = [merged.mesh], max(pieces, merged.pieces)
+                written += export_model(target, meshes, texture, colliders, frame)
+        except MergeError as err:
+            QMessageBox.warning(self, "3-Sweep", str(err))
+            return
         except (OSError, ValueError) as err:
             QMessageBox.warning(self, "3-Sweep", f"Export failed: {err}")
             return
-        QMessageBox.information(
-            self, "3-Sweep", "Exported:\n" + "\n".join(str(p) for p in written)
-        )
+        text = "Exported:\n" + "\n".join(str(p) for p in written)
+        if pieces > 1:
+            text += (
+                f"\n\nThe merged mesh consists of {pieces} separate pieces, because some parts do not "
+                "touch. Move them together in the 3D view if you need one connected piece."
+            )
+        QMessageBox.information(self, "3-Sweep", text)
 
     def closeEvent(self, event):
+        if not self.may_discard_parts("Save them before closing?"):
+            event.ignore()
+            return
         self.job_id += 1
         self.pool.waitForDone(5000)
         for proc in self.viewer_procs:

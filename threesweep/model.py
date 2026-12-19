@@ -19,6 +19,7 @@ from .depth import should_flip
 from .edges import EdgeMap, load_image
 from .gameready import LOD_LEVELS, lod_args, part_colliders
 from .geometry import normalize, rotation_between
+from .files import write_text_safely
 from .mesh import part_mesh, transform_vertices
 from .sweep import SweepOptions, build_primitive
 from .texture import filled_texture
@@ -38,7 +39,7 @@ def mask_from_text(text):
 
 @dataclass
 class PartSpec:
-    kind: str  # "circle" or "rect"
+    kind: str  # "circle", "rect" or "free"
     s1: list
     s2: list
     s3: list
@@ -47,6 +48,7 @@ class PartSpec:
     radius_mode: str = "free"
     flip_depth: bool = False
     flat_curves: bool = True
+    section: list = field(default_factory=list)  # control points of a free-form cross-section
     # 3D edits made after modeling, applied around the part's own center
     translate: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
     rotate: list = field(default_factory=lambda: [0.0, 0.0, 0.0])  # degrees
@@ -68,13 +70,15 @@ class PartSpec:
             radius_mode=self.radius_mode,
             flip_depth=self.flip_depth,
             flat_curves=self.flat_curves,
+            section=self.section,
         )
 
     def to_dict(self):
         d = asdict(self)
         for key in ("s1", "s2", "s3"):
             d[key] = [float(x) for x in d[key]]
-        d["axis"] = [[float(x), float(y)] for x, y in d["axis"]]
+        for key in ("axis", "section"):
+            d[key] = [[float(x), float(y)] for x, y in d[key]]
         for key in ("translate", "rotate", "scale"):
             d[key] = [float(x) for x in d[key]]
         return d
@@ -187,7 +191,16 @@ class Model:
         return filled_texture(self.image, self.results, self.mask)
 
     def part_name(self, i):
-        return f"part_{i}_{'cylinder' if self.results[i].kind == 'circle' else 'cuboid'}"
+        names = {"circle": "cylinder", "rect": "cuboid", "free": "freeform"}
+        return f"part_{i}_{names[self.results[i].kind]}"
+
+    def set_section(self, i, section):
+        """Give a free-form part another cross-section. Raises ValueError,
+        and changes nothing, when the part cannot be built with it."""
+        spec = replace(self.specs[i], section=[list(p) for p in section])
+        self.build(spec)
+        self.specs = self.specs[:i] + [spec] + self.specs[i + 1:]
+        self.rebuild()
 
     def level_rotation(self):
         """Rotation that stands the object upright (see `upright_rotation`)."""
@@ -244,7 +257,7 @@ class Model:
         }
         if self.mask is not None:
             data["mask"] = mask_to_text(self.mask)
-        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        write_text_safely(path, json.dumps(data, indent=2))
 
     def load(self, path):
         path = Path(path)

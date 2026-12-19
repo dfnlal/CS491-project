@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, median_filter
 
+from .freeform import free_profile
 from .geometry import (
     normalize,
     perp,
@@ -40,6 +41,7 @@ class SweepOptions:
     spacing: float = 5.0  # pixels between slices (paper: 5)
     max_change: float = 0.2  # largest size change between slices (paper: 20%)
     snap: bool = True
+    section: list | None = None  # control points of a free-form cross-section
 
 
 @dataclass
@@ -92,8 +94,8 @@ def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
         raise ValueError("The axis stroke is too short.")
 
     snapping = edge_map is not None and options.snap
-    if snapping and kind == "circle":
-        # Pull the diameter's ends onto the outline.
+    if snapping and kind != "rect":
+        # Pull the diameter's (or the section width's) ends onto the outline.
         reach = 0.1 * np.linalg.norm(s2 - s1) + 4.0
         s1_new = edge_map.snap_point(s1, s1 - s2, reach)
         s2_new = edge_map.snap_point(s2, s2 - s1, reach)
@@ -109,13 +111,15 @@ def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
         pts = smooth_polyline(pts, 2.0)
     d0 = normalize(pts[min(len(pts) - 1, 4)] - pts[0])
     curved = not options.straight_axis and total_turning(pts) > np.radians(45)
-    flat = kind == "circle" and curved and options.flat_curves
+    flat = kind != "rect" and curved and options.flat_curves
 
     w1, w2, w3 = to_world2(s1), to_world2(s2), to_world2(s3)
     if kind == "circle":
         profile = circle_profile(w1, w2, w3, d0, flip=options.flip_depth, flat=flat)
     elif kind == "rect":
         profile = rect_profile(w1, w2, w3, d0, flip=options.flip_depth)
+    elif kind == "free":
+        profile = free_profile(w1, w2, w3, d0, options.section or [], flip=options.flip_depth, flat=flat)
     else:
         raise ValueError(f"Unknown primitive kind: {kind}")
 
