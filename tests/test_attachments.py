@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from scipy.spatial import cKDTree
 
-from threesweep.attachments import resolve_attachments
+from threesweep.attachments import _hermite_end, resolve_attachments
 from threesweep.draft import Draft, ProposedPart
 from threesweep.edges import EdgeMap
 from threesweep.geometry import normalize, project
@@ -119,6 +119,50 @@ def test_scaled_mug_uses_the_same_relative_tolerances():
         assert report["align"] > 0.94
         assert report["seam_err"] < 0.35
         assert report["gap"] < 0.6
+
+
+@pytest.mark.parametrize("rotation", [0, 28])
+def test_noisy_contact_mask_uses_the_visible_support_wall(rotation):
+    scene = mug_parts()
+    body = scene.part("body").visible_mask.copy()
+    handle = scene.part("handle").visible_mask.copy()
+    h, w = body.shape
+    transform = cv2.getRotationMatrix2D((w / 2, h / 2), rotation, 1.0)
+    def rotate_mask(mask):
+        return cv2.warpAffine(mask.astype(np.uint8), transform, (w, h), flags=cv2.INTER_NEAREST) > 0
+
+    image = cv2.warpAffine(scene.image, transform, (w, h), borderMode=cv2.BORDER_REPLICATE)
+    draft, edges = _fit(image, [rotate_mask(body), rotate_mask(handle)])
+    support, child = draft.parts
+    assert not child.chosen_candidate.straight_axis
+    y, x = np.indices(body.shape)
+    # A mask bleeds a few pixels into the handle at opposite corners.
+    # The long exposed wall still gives its orientation in both cases.
+    for wall_x, top, bottom, center in _bands(body, handle):
+        bleed = handle & (y >= top) & (y <= bottom) & (x <= wall_x + 2 + 0.1 * (y - center))
+        body[bleed] = True
+        handle[bleed] = False
+    # Isolate the join refit from the upstream straight/curved classifier.
+    support.mask, child.mask = rotate_mask(body), rotate_mask(handle)
+    assert resolve_attachments(draft, child, edges)
+    draft.preview_results()
+    wall_normal = transform[:, 0]
+    for idx, att in [(0, child.attach_start), (-1, child.attach_end)]:
+        assert att["state"] == "attached"
+        ring = project(draft.shown[child.id].rings()[idx])
+        _, _, directions = np.linalg.svd(ring - ring.mean(axis=0), full_matrices=False)
+        assert abs(directions[0] @ wall_normal) < np.sin(np.radians(1.0))
+
+
+def test_terminal_blend_is_independent_of_axis_order():
+    path = np.column_stack((np.arange(9) * 3.0, np.sin(np.arange(9) / 2)))
+    forward, reverse = path.copy(), path[::-1].copy()
+    tip, into = np.array([-1., 1.]), normalize(np.array([-1., -0.15]))
+    _hermite_end(forward, 0, tip, into, 14)
+    _hermite_end(reverse, len(reverse) - 1, tip, into, 14)
+    np.testing.assert_allclose(forward, reverse[::-1])
+    assert np.all(np.diff(forward[:, 0]) > 0)
+    np.testing.assert_allclose(normalize(forward[0] - forward[1]), into)
 
 
 def _paint(mask, color, image):

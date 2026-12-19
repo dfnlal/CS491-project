@@ -163,6 +163,48 @@ def _compact(pts):
     return pts[::step]
 
 
+def _wall_normal(mask, patch, into):
+    """Estimate the supporting edge from the exposed wall on both sides of a join.
+
+    A segmentation can assign a wedge of the child to the parent right at
+    the joint. Only use a wall if both flanks support the same straight line.
+    """
+    span = patch.span
+    if span < 5:
+        return into
+    x, y = np.rint(patch.midpoint).astype(int)
+    reach = int(np.ceil(1.6 * span)) + 2
+    x0, y0 = max(0, x - reach), max(0, y - reach)
+    roi = mask[y0:y + reach + 1, x0:x + reach + 1].astype(np.uint8)
+    edge = roi - cv2.erode(roi, np.ones((3, 3), np.uint8))
+    ys, xs = np.nonzero(edge)
+    points = np.column_stack((xs + x0, ys + y0))
+    rel = points - patch.midpoint
+    along = rel @ patch.tangent
+    near = np.abs(rel @ into) <= max(3.0, 0.4 * span)
+    flanks = []
+    for sign in (-1, 1):
+        use = near & (sign * along >= 0.65 * span) & (sign * along <= 1.4 * span)
+        flank = points[use]
+        if len(flank) < 4 or np.ptp(along[use]) < 0.45 * span:
+            return into
+        flanks.append(flank)
+    wall = np.concatenate(flanks)
+    tangent = _major_axis(wall)
+    normal = perp(tangent)
+    if normal @ into < 0:
+        normal = -normal
+    origin = wall.mean(axis=0)
+    tolerance = max(1.25, 0.04 * span)
+    if normal @ into < np.cos(np.radians(15)) or any(
+        np.quantile(np.abs((flank - origin) @ normal), 0.9) > tolerance
+        or abs(_major_axis(flank) @ tangent) < np.cos(np.radians(9))
+        for flank in flanks
+    ):
+        return into
+    return normal
+
+
 def resolve_attachments(draft, part, edge_map, follow_only=None):
     """Match this part's ends to contact patches and rebuild the sweep.
 
@@ -271,12 +313,13 @@ def _assign_ends(draft, part, patches):
         score, state, target, patch = best
         if second is not None and second[0] > score - 0.08 and second[2] != target:
             state = REVIEW
+        into = _wall_normal(draft.part(target).mask, patch, patch.into_target(target))
         record = {
             "state": state,
             "target": target,
-            "seam": [float(patch.midpoint[0]), float(patch.midpoint[1])],
-            "tangent": [float(patch.tangent[0]), float(patch.tangent[1])],
-            "into": [float(x) for x in patch.into_target(target)],
+            "seam": patch.midpoint.tolist(),
+            "tangent": perp(into).tolist(),
+            "into": into.tolist(),
             "span": float(patch.span),
             "score": float(score),
             "at": [float(tip[0]), float(tip[1])],
@@ -491,41 +534,25 @@ def _end_target(att, radius):
 
 
 def _hermite_end(pts, index, point, direction, reach):
-    n = len(pts)
-    if reach < 1.0:
-        pts[index] = point
+    # Work from the tip into the stroke at either end. Keep the far point
+    # fixed and match the untouched curve's tangent where the blend ends.
+    path = pts if index == 0 else pts[::-1]
+    distance = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))]
+    far = min(int(np.searchsorted(distance, reach)), len(path) - 1)
+    if far < 2 or distance[far] < 1e-6:
+        path[0] = point
         return
-    cum = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
-    if index == 0:
-        far = int(np.searchsorted(cum, reach, side="left"))
-        far = min(max(far, 1), n - 1)
-        local = list(range(0, far + 1))
-        sign = 1.0
-    else:
-        back = cum[-1] - reach
-        far = int(np.searchsorted(cum, back, side="right"))
-        far = min(max(far, 0), n - 2)
-        local = list(range(far, n))
-        sign = -1.0
-    p0 = pts[far].copy()
-    p1 = np.asarray(point, float)
-    span = max(float(np.linalg.norm(p1 - p0)), 1.0)
-    travel = p1 - p0
-    t0 = normalize(travel) * span
-    t1 = normalize(direction) * span
-    for i in local:
-        dist = abs(float(cum[i] - cum[far]))
-        u = float(np.clip(dist / max(abs(cum[local[-1]] - cum[far]), 1e-6), 0.0, 1.0))
-        h00 = 2 * u ** 3 - 3 * u ** 2 + 1
-        h10 = u ** 3 - 2 * u ** 2 + u
-        h01 = -2 * u ** 3 + 3 * u ** 2
-        h11 = u ** 3 - u ** 2
-        pts[i] = h00 * p0 + h10 * t0 + h01 * p1 + h11 * t1
-    pts[index] = p1
-    step = float(np.clip(reach * 0.3, 4.0, max(reach, 4.0)))
-    neighbor = 1 if index == 0 else n - 2
-    if neighbor != index:
-        pts[neighbor] = p1 - normalize(direction) * step
+    interior = path[far].copy()
+    towards_middle = (path[far + 1] - interior if far + 1 < len(path)
+                      else interior - path[far - 1])
+    chord = np.linalg.norm(interior - point)
+    u = (distance[:far] / distance[far])[:, None]
+    start_tangent = -normalize(direction)
+    path[:far] = ((1 + 2*u) * (1-u)**2 * point + u * (1-u)**2 * chord * start_tangent
+                  + u**2 * (3-2*u) * interior + u**2 * (u-1) * chord * normalize(towards_middle))
+    # The sweep derives its terminal frame from the first discrete segment.
+    step = np.linalg.norm(path[1] - point)
+    path[1] = point + step * start_tangent
 
 
 def _bend_both(pts, targets, radius):
