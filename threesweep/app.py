@@ -37,7 +37,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .export import export_frame, export_model, save_scene
+from .export import export_frame, export_model, lod_group_parts, save_scene
 from .attachments import occluded_samples, remember_surface
 from .draft import (
     Draft, ProposedPart, axis_handles, end_is_join, label_point, paint_mask,
@@ -516,14 +516,15 @@ class ExportDialog(QDialog):
         for i, level in enumerate(LOD_LEVELS):
             self.detail.addItem(f"{level.label} ({level.name}) - {model.triangle_count(i):,} triangles")
         self.detail.addItem("All levels, one file each (_LOD0, _LOD1, _LOD2)")
+        self.detail.addItem("All levels in one file (Unity LOD Group)")
         layout.addRow("Detail:", self.detail)
         self.colliders = QCheckBox("Add physics colliders")
         self.colliders.setChecked(True)
         layout.addRow(self.colliders)
         note = QLabel(
             "Godot builds the collision shapes automatically on import.\n"
-            "For other engines, exact boxes and cylinders are saved to *_colliders.json\n"
-            "(.obj files get only the json)."
+            "Unity does too, with the import script in the unity/Editor folder.\n"
+            "Exact boxes and cylinders are also saved to *_colliders.json."
         )
         note.setStyleSheet("color: #888;")
         layout.addRow(note)
@@ -533,9 +534,11 @@ class ExportDialog(QDialog):
         layout.addRow(buttons)
 
     def values(self):
+        """(levels, with_colliders, one_file): the detail levels to write, and
+        whether they all go into one file as a LOD group."""
         i = self.detail.currentIndex()
-        levels = list(range(len(LOD_LEVELS))) if i == len(LOD_LEVELS) else [i]
-        return levels, self.colliders.isChecked()
+        levels = list(range(len(LOD_LEVELS))) if i >= len(LOD_LEVELS) else [i]
+        return levels, self.colliders.isChecked(), i == len(LOD_LEVELS) + 1
 
 
 class MainWindow(QMainWindow):
@@ -1705,7 +1708,7 @@ class MainWindow(QMainWindow):
         dialog = ExportDialog(self, self.model)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        levels, with_colliders = dialog.values()
+        levels, with_colliders, one_file = dialog.values()
         default = str(Path(self.model.image_path).with_suffix(".glb"))
         path, _ = QFileDialog.getSaveFileName(
             self, "Export model", default, "glTF binary (*.glb);;Wavefront OBJ (*.obj)"
@@ -1718,9 +1721,13 @@ class MainWindow(QMainWindow):
         written = []
         texture = self.model.texture_image()
         try:
-            for lod in levels:
-                target = path if len(levels) == 1 else path.with_name(f"{path.stem}_{LOD_LEVELS[lod].name}{path.suffix}")
-                written += export_model(target, self.model.part_meshes(lod), texture, colliders, frame)
+            if one_file:
+                parts = lod_group_parts([self.model.part_meshes(lod) for lod in levels])
+                written += export_model(path, parts, texture, colliders, frame)
+            else:
+                for lod in levels:
+                    name = path.name if len(levels) == 1 else f"{path.stem}_{LOD_LEVELS[lod].name}{path.suffix}"
+                    written += export_model(path.with_name(name), self.model.part_meshes(lod), texture, colliders, frame)
         except (OSError, ValueError) as err:
             QMessageBox.warning(self, "3-Sweep", f"Export failed: {err}")
             return
