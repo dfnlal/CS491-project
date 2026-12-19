@@ -234,7 +234,9 @@ namespace ThreeSweep
         }
 
         // A ball thrown at the standing model must not pass through it. It is
-        // aimed at the middle of the largest collider piece.
+        // aimed at the middle of the largest collider piece. It may bounce back
+        // or glance off (a table top seen edge-on), but it cannot end up where
+        // it would be with nothing in its way.
         static void CheckThrownBall(Bounds drawn, MeshCollider[] colliders)
         {
             if (colliders.Length == 0)
@@ -246,7 +248,8 @@ namespace ThreeSweep
 
             GameObject ball = GameObject.CreatePrimitive(PrimitiveType.Sphere);
             ball.transform.localScale = Vector3.one * 0.1f;
-            ball.transform.position = new Vector3(drawn.min.x - 1f, target.center.y, target.center.z);
+            Vector3 start = new Vector3(drawn.min.x - 1f, target.center.y, target.center.z);
+            ball.transform.position = start;
             Rigidbody body = ball.AddComponent<Rigidbody>();
             body.useGravity = false;
             body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
@@ -254,9 +257,10 @@ namespace ThreeSweep
             // Left alone, it would be 3 units further on after 1 second: far past the model.
             for (int i = 0; i < 100; i++)
                 Physics.Simulate(Step);
-            float x = ball.transform.position.x;
-            Expect(x < target.center.x, "a thrown ball bounces off instead of passing through (ends at x = " +
-                                        x.ToString("F3") + ", it was aimed at x = " + target.center.x.ToString("F3") + ")");
+            Vector3 untouched = start + Vector3.right * 3f;
+            float off = (ball.transform.position - untouched).magnitude;
+            Expect(off > 0.3f, "a thrown ball is stopped or turned aside by the model (it ends " + off.ToString("F2") +
+                               " away from where it would be with nothing in its way)");
             Object.DestroyImmediate(ball);
         }
 
@@ -296,7 +300,9 @@ namespace ThreeSweep
                 Debug.Log("  no picture: Unity was started with -nographics");
                 return;
             }
-            float gap = drawn.size.x * 1.3f;
+            // The exported model's front faces +Z, so the camera stands there;
+            // seen from that side, -X is to the right.
+            Vector3 beside = Vector3.left * drawn.size.x * 1.3f;
             var extras = new List<GameObject>();
             Shader shader = Shader.Find("Standard");
             Material green = new Material(shader != null ? shader : Shader.Find("Sprites/Default"));
@@ -304,7 +310,7 @@ namespace ThreeSweep
             foreach (MeshCollider c in colliders)
             {
                 var shown = new GameObject(c.name + " (shown)");
-                shown.transform.SetPositionAndRotation(c.transform.position + Vector3.right * gap, c.transform.rotation);
+                shown.transform.SetPositionAndRotation(c.transform.position + beside, c.transform.rotation);
                 shown.transform.localScale = c.transform.lossyScale;
                 shown.AddComponent<MeshFilter>().sharedMesh = c.sharedMesh;
                 shown.AddComponent<MeshRenderer>().sharedMaterial = green;
@@ -323,8 +329,7 @@ namespace ThreeSweep
             camera.clearFlags = CameraClearFlags.SolidColor;
             camera.backgroundColor = new Color(0.93f, 0.93f, 0.95f);
             camera.fieldOfView = 30f;
-            Vector3 target = drawn.center + Vector3.right * gap * 0.5f;
-            // The exported model's front faces +Z, so the camera stands there.
+            Vector3 target = drawn.center + beside * 0.5f;
             cameraObject.transform.position = target + new Vector3(0.6f, 0.5f, 4.2f) * Mathf.Max(drawn.size.y, drawn.size.x);
             cameraObject.transform.LookAt(target);
             extras.Add(cameraObject);

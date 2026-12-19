@@ -210,7 +210,7 @@ Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
 3. Yazılan dosyaları Unity projesinin `Assets` klasörüne at:
    - `.obj` seçtiysen yanındaki `.mtl`, `_texture.png` ve `_colliders.json` ile birlikte. Unity
      `.obj` dosyasını kendisi okur, ek paket gerekmez. Collider'lar ve LOD Group doğrudan modelin
-     üstüne gelir.
+     üstüne gelir. (Unity parçaları `.obj` içindeki `g` satırlarından ayırır; export bunları yazar.)
    - `.glb` seçtiysen önce Package Manager'dan **glTFast** paketini kur
      (`com.unity.cloud.gltfast`); Unity `.glb` dosyasını tek başına okuyamaz. glTFast'in içe
      aldığı model değiştirilemediği için betik yanına `<ad>_physics.prefab` yazar. Sahneye onu koy.
@@ -232,6 +232,9 @@ Unity -batchmode -projectPath <proje> -executeMethod ThreeSweep.ThreeSweepCheck.
 Projedeki her export için collider sayısına ve yerine bakar, modele ışın gönderir, top fırlatır,
 modeli Rigidbody ile zemine bırakır ve sonucu PASS / FAIL diye yazar. Model ile collider'larının
 yan yana bir resmini proje klasöründeki `Checks` klasörüne kaydeder.
+
+`.obj` yolu Unity 6000.0.38 ile bu kontrolden geçirildi (roket görselinden bir model, kutulardan
+bir masa, içi boş bir kupa). `.glb` yolu glTFast kurulu bir projede henüz denenmedi.
 
 ## Kod yapısı
 

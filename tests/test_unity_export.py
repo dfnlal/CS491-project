@@ -94,6 +94,9 @@ def test_obj_gets_the_same_collider_objects_as_glb(can, tmp_path):
     name = "part_0_cylinder_col0" + CONVEX_COLLIDER_SUFFIX
     objects = [line[2:] for line in text.splitlines() if line.startswith("o ")]
     assert objects == [f"part_0_cylinder_LOD{i}" for i in range(3)] + [name]
+    # Unity splits an .obj only at "g" lines; without them it imports one mesh called "default"
+    lines = text.splitlines()
+    assert [lines[i + 1] for i, line in enumerate(lines) if line.startswith("o ")] == [f"g {o}" for o in objects]
     assert "newmtl collider" in (tmp_path / "can.mtl").read_text()
 
     # the collider's faces point at its own vertices, after all the parts' vertices

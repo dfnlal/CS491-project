@@ -67,6 +67,13 @@ def _write_png(path, image_bgr):
     buf.tofile(str(path))
 
 
+def _obj_object(name):
+    """Lines that start a named object. Blender and Godot read the "o" line;
+    Unity only splits a file at "g" lines and otherwise imports everything
+    as one mesh called "default"."""
+    return [f"o {name}", f"g {name}"]
+
+
 def export_obj(path, parts, image_bgr=None, frame=None, colliders=None):
     """Wavefront OBJ with one object per part, plus .mtl and texture png.
 
@@ -87,7 +94,7 @@ def export_obj(path, parts, image_bgr=None, frame=None, colliders=None):
         lines.append(f"mtllib {mtl_name}")
     base = 1
     for p in parts:
-        lines.append(f"o {p.name}")
+        lines += _obj_object(p.name)
         if image_bgr is not None:
             lines.append("usemtl photo")
         lines.extend(f"v {x:.6f} {y:.6f} {z:.6f}" for x, y, z in p.vertices)
@@ -97,7 +104,7 @@ def export_obj(path, parts, image_bgr=None, frame=None, colliders=None):
         base += len(p.vertices)
     for c in colliders or []:
         c = c.transformed(*frame)
-        lines.append(f"o {c.name}{CONVEX_COLLIDER_SUFFIX}")
+        lines += _obj_object(c.name + CONVEX_COLLIDER_SUFFIX)
         if image_bgr is not None:
             lines.append("usemtl collider")
         lines.extend(f"v {x:.6f} {y:.6f} {z:.6f}" for x, y, z in c.vertices)

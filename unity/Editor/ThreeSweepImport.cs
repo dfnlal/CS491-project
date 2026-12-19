@@ -128,18 +128,18 @@ namespace ThreeSweep
             if (levels.Count < 2)
                 return;
 
-            // The full model is drawn while it is taller than 30% of the screen;
-            // each next level takes over at a third of that, and the last one
-            // stays until 1%. Change the numbers on the LOD Group to taste.
+            // The same heights Unity's own importer gives a three-level .obj:
+            // the full model while it is taller than 25% of the screen, the
+            // next level down to half of that, and the last one until 1%.
             var lods = new List<LOD>();
             var all = new List<Renderer>();
-            float height = 0.3f;
+            float height = 0.25f;
             foreach (List<Renderer> renderers in levels.Values)
             {
                 bool last = lods.Count == levels.Count - 1;
                 lods.Add(new LOD(last ? 0.01f : height, renderers.ToArray()));
                 all.AddRange(renderers);
-                height /= 3f;
+                height *= 0.5f;
             }
             LODGroup group = root.AddComponent<LODGroup>();
             group.SetLODs(lods.ToArray());
