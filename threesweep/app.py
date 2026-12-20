@@ -39,6 +39,9 @@ from PyQt6.QtWidgets import (
 
 from .files import parts_in_file, work_state
 from .freeform import placed_outline
+from .outline import OUTLINE_KINDS
+from .section_editor import edit_section
+from .union import MergeError, merge_parts
 from .export import export_frame, export_model, save_scene
 from .gameready import LOD_LEVELS
 from .geometry import project
@@ -46,8 +49,6 @@ from .model import Model, PartSpec, ring_outline_points
 from .primitives import ellipse_outline
 from .depth import DepthAnything
 from .segmentation import MobileSam, SegmenterUnavailable
-from .section_editor import edit_section
-from .union import MergeError, merge_parts
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PART_COLORS = ["#4fc3f7", "#ffb74d", "#81c784", "#e57373", "#ba68c8", "#fff176", "#4db6ac", "#f06292"]
@@ -74,6 +75,10 @@ def app_settings():
     return QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope, "AssetForge", "3-Sweep")
 
 
+OUTLINE_HINT = (
+    "Outline - click around the part, corner by corner. Enter, or a click on the first point, closes it. "
+    "Backspace removes a point, Esc cancels."
+)
 SELECT_HINT = "Select object - click the object. Shift+click a part that does not belong to it. Enter accepts, Esc rejects."
 
 
@@ -185,6 +190,8 @@ class Canvas(QWidget):
         self.state = IDLE
         self.s1 = self.s2 = self.s3 = None
         self.axis = []
+        self.outline = []  # points clicked so far, for parts made from their outline
+        self.hover = None
         self.preview = None
         self.win.show_hint(SELECT_HINT if self.selecting else HINTS[IDLE])
         self.update()
@@ -212,6 +219,10 @@ class Canvas(QWidget):
         if event.button() != Qt.MouseButton.LeftButton:
             return
         p = self.to_image(event.position())
+        if self.win.kind() in OUTLINE_KINDS and not self.selecting:
+            self.add_outline_point(p)
+            self.update()
+            return
         if self.selecting:
             self.win.add_click(p, not event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
             return
@@ -235,6 +246,7 @@ class Canvas(QWidget):
         if self.photo is None:
             return
         p = self.to_image(event.position())
+        self.hover = p
         if self.state == PROFILE:
             self.s2 = p
         elif self.state == MINOR:
@@ -260,6 +272,33 @@ class Canvas(QWidget):
             self.finish_part()
         self.update()
 
+    def add_outline_point(self, p):
+        if len(self.outline) >= 3 and np.linalg.norm(p - self.outline[0]) * self.zoom < 10:
+            self.finish_outline()
+        elif not self.outline or np.linalg.norm(p - self.outline[-1]) * self.zoom >= 3:
+            self.outline.append(p)
+
+    def finish_outline(self):
+        points = [[float(x), float(y)] for x, y in self.outline]
+        first = points[0]
+        spec = PartSpec(kind=self.win.kind(), s1=list(first), s2=list(first), s3=list(first), section=points)
+        try:
+            self.model.add_part(spec)
+        except ValueError as err:  # keep the points, so that the last ones can be corrected
+            self.win.statusBar().showMessage(f"Part not added: {err} Backspace removes the last point.", 8000)
+            return
+        self.reset_stroke()
+        self.win.parts_changed()
+
+    def draw_outline(self, painter):
+        points = self.outline + ([self.hover] if self.hover is not None else [])
+        painter.setPen(pen("#448aff", 2.0))
+        painter.drawPolyline(polygon(points))
+        painter.setPen(pen("#ff5252", 7.0))
+        painter.drawPoints(polygon(self.outline))
+        painter.setPen(pen("#69f0ae", 11.0))  # a click here closes the outline
+        painter.drawPoint(QPointF(*self.outline[0]))
+
     def keyPressEvent(self, event):
         if self.selecting and event.key() == Qt.Key.Key_Escape:
             self.win.reject_selection()
@@ -267,6 +306,11 @@ class Canvas(QWidget):
             self.win.accept_selection()
         elif event.key() == Qt.Key.Key_Escape:
             self.reset_stroke()
+        elif self.outline and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.finish_outline()
+        elif self.outline and event.key() == Qt.Key.Key_Backspace:
+            self.outline.pop()
+            self.update()
         else:
             super().keyPressEvent(event)
 
@@ -340,6 +384,8 @@ class Canvas(QWidget):
             painter.drawPoints(polygon(result.hits))
 
     def draw_strokes(self, painter):
+        if self.outline:
+            self.draw_outline(painter)
         if self.state == IDLE:
             return
         kind = self.win.kind()
@@ -485,7 +531,7 @@ class MainWindow(QMainWindow):
 
         tb.addWidget(QLabel(" Primitive: "))
         self.kind_box = QComboBox()
-        self.kind_box.addItems(["Cylinder", "Cuboid", "Free-form"])
+        self.kind_box.addItems(["Cylinder", "Cuboid", "Free-form", "Outline: flat", "Outline: round"])
         self.kind_box.currentIndexChanged.connect(self.kind_changed)
         tb.addWidget(self.kind_box)
         self.section_act = QAction("Edit cross-section...", self)
@@ -731,7 +777,7 @@ class MainWindow(QMainWindow):
     # --- state for the canvas -------------------------------------------
 
     def kind(self):
-        return ("circle", "rect", "free")[self.kind_box.currentIndex()]
+        return ("circle", "rect", "free", "plate", "lathe")[self.kind_box.currentIndex()]
 
     def kind_changed(self, _index):
         free = self.kind() == "free"
@@ -758,6 +804,8 @@ class MainWindow(QMainWindow):
         }
 
     def show_hint(self, text):
+        if text == HINTS[IDLE] and hasattr(self, "kind_box") and self.kind() in OUTLINE_KINDS:
+            text = OUTLINE_HINT
         self.hint_label.setText(text)
 
     def parts_changed(self):

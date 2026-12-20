@@ -39,7 +39,7 @@ def mask_from_text(text):
 
 @dataclass
 class PartSpec:
-    kind: str  # "circle", "rect" or "free"
+    kind: str  # "circle", "rect", "free", or "plate" / "lathe" (see outline.py)
     s1: list
     s2: list
     s3: list
@@ -48,7 +48,7 @@ class PartSpec:
     radius_mode: str = "free"
     flip_depth: bool = False
     flat_curves: bool = True
-    section: list = field(default_factory=list)  # control points of a free-form cross-section
+    section: list = field(default_factory=list)  # free-form cross-section (control points) or outline (image pixels)
     # 3D edits made after modeling, applied around the part's own center
     translate: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
     rotate: list = field(default_factory=lambda: [0.0, 0.0, 0.0])  # degrees
@@ -66,19 +66,19 @@ class PartSpec:
 
     def options(self):
         return SweepOptions(
+            section=self.section,
             straight_axis=self.straight_axis,
             radius_mode=self.radius_mode,
             flip_depth=self.flip_depth,
             flat_curves=self.flat_curves,
-            section=self.section,
         )
 
     def to_dict(self):
         d = asdict(self)
+        d["section"] = [[float(x), float(y)] for x, y in d["section"]]
         for key in ("s1", "s2", "s3"):
             d[key] = [float(x) for x in d[key]]
-        for key in ("axis", "section"):
-            d[key] = [[float(x), float(y)] for x, y in d[key]]
+        d["axis"] = [[float(x), float(y)] for x, y in d["axis"]]
         for key in ("translate", "rotate", "scale"):
             d[key] = [float(x) for x in d[key]]
         return d
@@ -192,7 +192,8 @@ class Model:
 
     def part_name(self, i):
         names = {"circle": "cylinder", "rect": "cuboid", "free": "freeform"}
-        return f"part_{i}_{names[self.results[i].kind]}"
+        name = {"plate": "plate", "lathe": "round"}.get(self.specs[i].kind) or names[self.results[i].kind]
+        return f"part_{i}_{name}"
 
     def set_section(self, i, section):
         """Give a free-form part another cross-section. Raises ValueError,
@@ -333,6 +334,7 @@ def upright_rotation(results, max_lean_deg=30.0):
     model is turned so that part stands straight (like correcting the
     camera's elevation). Otherwise nothing changes.
     """
+    results = [r for r in results if not r.profile.corners]  # plates already face the camera
     if not results:
         return np.eye(3)
     main = max(results, key=lambda r: r.length() * float(np.median(r.radii())))

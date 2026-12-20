@@ -29,6 +29,7 @@ class Profile:
     axis: np.ndarray  # (3,) unit normal of the profile = sweep direction
     u: np.ndarray  # (3,) unit vector in the profile plane
     shape: np.ndarray  # (K, 2) outline in (u, v) coordinates, counterclockwise
+    corners: bool = False  # a "free" outline made of straight sides (see outline.py)
 
     @property
     def v(self):

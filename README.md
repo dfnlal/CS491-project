@@ -117,6 +117,16 @@ kaydetme ve dışa aktarma diğer parçalardaki gibi çalışır. Kesit sonradan
 **Edit cross-section...** düğmesiyle değiştirilebilir. İçi boş parçada dar bir boyun varsa
 duvar, iç boşluk bölünmeyecek kadar inceltilir.
 
+### Dış hattan parça
+
+Üç çizgiyle çizilemeyen parçalar, dış hattı fotoğrafın üstünde köşe köşe tıklanarak oluşturulur.
+İlk noktaya tıklamak ya da `Enter` hattı kapatır, `Backspace` son noktayı siler, `Esc` iptal eder.
+
+- **Outline: flat** kameraya bakan yassı parçalar içindir (ör. roketin ayağı). Kalınlık fotoğraftan
+  bilinemediği için ince başlar, 3D görünümde **Scale Z** ile ayarlanır.
+- **Outline: round** yandan görünen yuvarlak parçalar içindir (ör. roketin gövdesi). Hat, simetri
+  ekseni etrafında döndürülür. Yüzeydeki çizimler (pencere, gölge) genişliği bozmaz.
+
 ### 3D görünüm ve düzenleme
 
 **Show 3D** (`Ctrl+3`) modeli ayrı bir pencerede gösterir. Listeden bir parça seçip
@@ -180,6 +190,7 @@ Kaydetme yarıda kalırsa eski proje dosyası olduğu gibi durur.
 | `threesweep/primitives.py` | İlk iki çizgiden 3D daire ya da dikdörtgen profil | Bölüm 4 "Profile", Ek A |
 | `threesweep/sweep.py` | Profili eksen boyunca taşıma ve kenarlara yapıştırma, boyut kısıtları | Bölüm 4 "Sweeping" |
 | `threesweep/freeform.py` | Serbest kesitler: B-spline eğri, kapak, duvar, LOD ve collider kuralları | Bizim eklememiz |
+| `threesweep/outline.py` | Dış hattan düz levha ya da dönel parça | Bizim eklememiz |
 | `threesweep/section_editor.py` | Serbest kesit düzenleyicisi (PyQt6) | – |
 | `threesweep/union.py` | Dışa aktarırken parçaları tek kapalı mesh'te birleştirme (Manifold) | Bizim eklememiz |
 | `threesweep/files.py` | Güvenli kaydetme, kaydedilmemiş değişikliği bulma | – |

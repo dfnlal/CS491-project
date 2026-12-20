@@ -127,7 +127,7 @@ def primitive_mesh(result, shape=None, slices=None, hollow=None):
     `shape` and `slices` give lower-detail versions (see gameready.py).
     """
     shape = result.profile.shape if shape is None else shape
-    sharp = result.kind == "rect"
+    sharp = result.kind == "rect" or result.profile.corners
     outline = shape if result.kind == "free" else None
     layout = hollow_layout(result, slices, *hollow) if hollow else None
     if layout is None:

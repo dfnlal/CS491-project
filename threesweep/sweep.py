@@ -27,6 +27,7 @@ from .geometry import (
     to_image,
     to_world2,
 )
+from .outline import OUTLINE_KINDS, build_from_outline
 from .primitives import MIN_TILT, Profile, circle_profile, rect_profile
 
 RADIUS_MODES = ("free", "constant", "linear")
@@ -41,7 +42,7 @@ class SweepOptions:
     spacing: float = 5.0  # pixels between slices (paper: 5)
     max_change: float = 0.2  # largest size change between slices (paper: 20%)
     snap: bool = True
-    section: list | None = None  # control points of a free-form cross-section
+    section: list | None = None  # control points of a free-form cross-section, or an outline
 
 
 @dataclass
@@ -88,6 +89,8 @@ class SweepResult:
 def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
     """Build one part from the three sweeps. All inputs are image pixel coordinates."""
     options = options or SweepOptions()
+    if kind in OUTLINE_KINDS:  # no strokes: the section holds the outline in the photo
+        return build_from_outline(kind, options.section or [], options.spacing)
     s1, s2, s3 = (np.asarray(p, dtype=float) for p in (s1, s2, s3))
     stroke_img = np.asarray(axis_stroke, dtype=float)
     if len(stroke_img) < 2 or polyline_length(stroke_img) < 2 * options.spacing:
