@@ -15,10 +15,12 @@ import cv2
 import numpy as np
 from scipy.spatial import cKDTree
 
+from .atlas import build_atlas
 from .depth import should_flip
 from .edges import EdgeMap, load_image
 from .gameready import LOD_LEVELS, lod_args, part_colliders
 from .geometry import normalize, rotation_between
+from .multiview import MULTIVIEW_KINDS, PLATE_THICKNESS, MultiView
 from .files import write_text_safely
 from .mesh import part_mesh, transform_vertices
 from .sweep import SweepOptions, build_primitive
@@ -49,6 +51,12 @@ class PartSpec:
     flip_depth: bool = False
     flat_curves: bool = True
     section: list = field(default_factory=list)  # free-form cross-section (control points) or outline (image pixels)
+    # parts measured from several photos (kind "mv_...", see multiview.py)
+    outlines: dict = field(default_factory=dict)  # view -> outline, pixels of that photo (any part can have them)
+    base: dict = field(default_factory=dict)  # "mv_sweep": the photo, tool and points of the base, see shapes.py
+    sweep: dict = field(default_factory=dict)  # and the photo and the two ends of the drag
+    corners: list = field(default_factory=list)  # ids of common points, in order around a flat part
+    thickness: float = PLATE_THICKNESS  # of a flat part, as a fraction of its size
     # 3D edits made after modeling, applied around the part's own center
     translate: list = field(default_factory=lambda: [0.0, 0.0, 0.0])
     rotate: list = field(default_factory=lambda: [0.0, 0.0, 0.0])  # degrees
@@ -81,11 +89,21 @@ class PartSpec:
         d["axis"] = [[float(x), float(y)] for x, y in d["axis"]]
         for key in ("translate", "rotate", "scale"):
             d[key] = [float(x) for x in d[key]]
+        d["outlines"] = {v: [[float(x), float(y)] for x, y in p] for v, p in self.outlines.items()}
+        if self.kind not in MULTIVIEW_KINDS:  # projects with one photo stay readable for versions without multi-view
+            for key in ("corners", "thickness"):
+                del d[key]
+            if not d["outlines"]:
+                del d["outlines"]
+        if self.kind != "mv_sweep":
+            del d["base"], d["sweep"]
         return d
 
 
 class Model:
     def __init__(self):
+        self.multiview = MultiView()
+        self._atlas = None
         self.image = None
         self.image_path = None
         self.edge_map = None
@@ -106,6 +124,7 @@ class Model:
         self.image_path = str(Path(path).resolve())
         self.specs, self.results = [], []
         self.mask = None
+        self.multiview = MultiView()
         self.set_sensitivity(self.sensitivity if sensitivity is None else sensitivity)
 
     def set_sensitivity(self, sensitivity):
@@ -121,7 +140,10 @@ class Model:
         self.set_sensitivity(self.sensitivity)
 
     def build(self, spec):
-        return build_primitive(spec.kind, spec.s1, spec.s2, spec.s3, spec.axis, self.edge_map, spec.options())
+        if spec.kind in MULTIVIEW_KINDS:
+            return self.multiview.build(spec)
+        result = build_primitive(spec.kind, spec.s1, spec.s2, spec.s3, spec.axis, self.edge_map, spec.options())
+        return self.multiview.refine(result, spec.outlines)
 
     def add_part(self, spec):
         result = self.build(spec)
@@ -183,7 +205,19 @@ class Model:
             keep_results.append(result)
         self.specs, self.results = keep_specs, keep_results
 
+    def atlas(self):
+        """Texture made from several photos, or None with just one (see atlas.py)."""
+        # Results are replaced whenever strokes, marks or photos change; 3D edits keep them.
+        key = (list(map(id, self.results)), dict(self.multiview.photos), self.fill_texture)
+        if self._atlas is None or self._atlas[0] != key:
+            self._atlas = (key, build_atlas(self), list(self.results))  # kept, so that no id is used again
+        return self._atlas[1]
+
     def texture_image(self):
+        atlas = self.atlas()
+        return self.front_texture() if atlas is None else atlas.image
+
+    def front_texture(self):
         """The photo as used for the texture: background near the parts
         repainted, unless the user keeps the original (FR21)."""
         if not self.fill_texture:
@@ -192,7 +226,8 @@ class Model:
 
     def part_name(self, i):
         names = {"circle": "cylinder", "rect": "cuboid", "free": "freeform"}
-        name = {"plate": "plate", "lathe": "round"}.get(self.specs[i].kind) or names[self.results[i].kind]
+        measured = {"mv_round": "round", "mv_box": "box", "mv_plate": "plate", "mv_sweep": "sweep"}
+        name = {"plate": "plate", "lathe": "round", **measured}.get(self.specs[i].kind) or names[self.results[i].kind]
         return f"part_{i}_{name}"
 
     def set_section(self, i, section):
@@ -205,6 +240,8 @@ class Model:
 
     def level_rotation(self):
         """Rotation that stands the object upright (see `upright_rotation`)."""
+        if any(r.measured for r in self.results):
+            return np.eye(3)  # level photos, and every part is measured in the same space
         return upright_rotation(self.results)
 
     def place(self, points, i):
@@ -217,6 +254,12 @@ class Model:
         r = self.results[i]
         extra = lod_args(r, LOD_LEVELS[lod]) if lod else {}
         rot = self.level_rotation()
+        atlas = self.atlas()
+        if atlas is not None:
+            return atlas.part_mesh(
+                r, self.part_name(i), self.specs[i].kind, place=lambda v: self._place(v, i, rot),
+                hollow=self.specs[i].hollow_args(), back=self.back_texture, **extra,
+            )
         return part_mesh(
             r, self.part_name(i), self.image_size, place=lambda v: self._place(v, i, rot),
             hollow=self.specs[i].hollow_args(), back=self.back_texture, **extra,
@@ -243,11 +286,14 @@ class Model:
 
     def save(self, path):
         path = Path(path)
-        image = Path(self.image_path)
-        try:
-            image_ref = str(image.relative_to(path.parent.resolve()))
-        except ValueError:
-            image_ref = str(image)
+
+        def reference(photo):
+            try:
+                return str(Path(photo).relative_to(path.parent.resolve()))
+            except ValueError:
+                return str(photo)
+
+        image_ref = reference(self.image_path)
         data = {
             "version": 1,
             "image": image_ref,
@@ -258,6 +304,8 @@ class Model:
         }
         if self.mask is not None:
             data["mask"] = mask_to_text(self.mask)
+        if self.multiview:
+            data["multiview"] = self.multiview.to_dict(reference)
         write_text_safely(path, json.dumps(data, indent=2))
 
     def load(self, path):
@@ -267,6 +315,8 @@ class Model:
         if not image.is_absolute():
             image = path.parent / image
         self.load_image(image, data.get("sensitivity", 1.0))
+        if data.get("multiview"):
+            self.multiview = MultiView.from_dict(data["multiview"], path.parent)
         self.fill_texture = bool(data.get("fill_texture", True))
         self.back_texture = data.get("back_texture", "repeat")
         if data.get("mask"):
@@ -287,7 +337,7 @@ def attach_depth(result, others):
         return
     targets = {}  # end index -> depth it should have
     own_r = result.radii()
-    for end in (0, len(result.centers) - 1):
+    for end in () if result.measured else (0, len(result.centers) - 1):
         p = result.centers[end, :2]
         best = None
         for other in others:

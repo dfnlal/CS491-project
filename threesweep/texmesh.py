@@ -71,12 +71,14 @@ class PhotoTexture:
             self._dirty = False
 
 
-def vertex_shades(vertices, faces, light, smooth):
+def vertex_shades(vertices, faces, light, smooth, weld=None):
     """Simple lighting per corner: smooth parts use vertex normals, boxes keep flat faces."""
     a, b, c = (vertices[faces[:, i]] for i in range(3))
     n = np.cross(b - a, c - a)
     if smooth:
-        acc = np.zeros_like(vertices)
+        if weld is not None:  # no visible seam where the texture changes to another photo
+            faces = weld[faces]
+        acc = np.zeros((max(len(vertices), faces.max() + 1), 3))
         for i in range(3):
             np.add.at(acc, faces[:, i], n)
         n = acc[faces]
@@ -99,11 +101,11 @@ class TexturedMesh(GLGraphicsItem):
         self._upload = False
         self.setMeshData(**mesh)
 
-    def setMeshData(self, vertexes, faces, uv, smooth=True):
+    def setMeshData(self, vertexes, faces, uv, smooth=True, weld=None):
         """One entry per triangle corner: position, texture coordinate, shade."""
         faces = np.asarray(faces)
         tex = np.stack([uv[:, 0], 1.0 - uv[:, 1]], axis=1)
-        shade = vertex_shades(np.asarray(vertexes, float), faces, self.light, smooth)
+        shade = vertex_shades(np.asarray(vertexes, float), faces, self.light, smooth, weld)
         self.data = np.concatenate(
             [vertexes[faces].reshape(-1, 3), tex[faces].reshape(-1, 2), shade.reshape(-1, 1)], axis=1
         ).astype(np.float32)

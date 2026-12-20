@@ -475,6 +475,7 @@ class MainWindow(QMainWindow):
         self.resize(1300, 860)
         self.viewer_procs = []
         self.view3d = None
+        self.multiview_window = None
         if image_path and Path(image_path).suffix.lower() == ".json":
             self.load_project(image_path)
         elif image_path:
@@ -523,6 +524,8 @@ class MainWindow(QMainWindow):
         )
         self.mirror_act.toggled.connect(self.toggle_mirror)
         view_menu.addAction(self.mirror_act)
+        view_menu.addSeparator()
+        self._action(view_menu, "Multiple photos (front, side, back)...", self.show_multiview, "Ctrl+4")
 
     def _build_toolbar(self):
         tb = QToolBar("Tools")
@@ -582,6 +585,11 @@ class MainWindow(QMainWindow):
         tb = QToolBar("Object selection")
         tb.setMovable(False)
         self.addToolBar(tb)
+        self.multiview_act = QAction("Multiple photos...", self)
+        self.multiview_act.setToolTip("Adds photos from the sides and the back, for a measured depth instead of a guessed one.")
+        self.multiview_act.triggered.connect(self.show_multiview)
+        tb.addAction(self.multiview_act)
+        tb.addSeparator()
         self.select_act = QAction("Select object (AI)", self)
         self.select_act.setCheckable(True)
         self.select_act.setToolTip(
@@ -816,6 +824,8 @@ class MainWindow(QMainWindow):
         self.canvas.update()
         if self.view3d is not None and self.view3d.isVisible():
             self.view3d.refresh()
+        if self.multiview_window is not None and self.multiview_window.isVisible():
+            self.multiview_window.refresh()
 
     # --- actions ---------------------------------------------------------
 
@@ -826,7 +836,7 @@ class MainWindow(QMainWindow):
         return True
 
     def has_unsaved_parts(self):
-        return bool(self.model.specs) and work_state(self.model) != self.saved_state
+        return bool(self.model.specs or self.model.multiview) and work_state(self.model) != self.saved_state
 
     def ask_unsaved(self, question):
         """"save", "discard" or "cancel"."""
@@ -835,6 +845,8 @@ class MainWindow(QMainWindow):
         box.setIcon(QMessageBox.Icon.Warning)
         n = len(self.model.specs)
         box.setText(f"{n} part{'s are' if n != 1 else ' is'} not saved in a project file.")
+        if not n:
+            box.setText("The photos and points marked for multiple photos are not saved in a project file.")
         box.setInformativeText(question)
         save = box.addButton("Save project...", QMessageBox.ButtonRole.AcceptRole)
         discard = box.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
@@ -1002,6 +1014,19 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Built-in 3D view failed ({err}); trying Polyscope.", 6000)
             self.show_3d_polyscope()
 
+    def show_multiview(self):
+        """Model from up to four photos; the open photo is the front."""
+        if not self.require_image():
+            return
+        if self.multiview_window is None:
+            from .multiview_window import MultiViewWindow
+
+            self.multiview_window = MultiViewWindow(self)
+        self.multiview_window.refresh()
+        self.multiview_window.show()
+        self.multiview_window.raise_()
+        self.multiview_window.activateWindow()
+
     def show_3d_polyscope(self):
         """Polyscope viewer in a separate process (Polyscope runs its own main loop).
 
@@ -1078,6 +1103,8 @@ class MainWindow(QMainWindow):
                 proc.terminate()
         if self.view3d is not None:
             self.view3d.close()
+        if self.multiview_window is not None:
+            self.multiview_window.close()
         super().closeEvent(event)
 
 

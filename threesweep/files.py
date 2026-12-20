@@ -42,5 +42,5 @@ def work_state(model):
     mask = None if model.mask is None else zlib.crc32(model.mask.tobytes())
     return json.dumps([
         model.image_path, model.sensitivity, model.fill_texture, model.back_texture, mask,
-        [spec.to_dict() for spec in model.specs],
+        [spec.to_dict() for spec in model.specs], model.multiview.to_dict(),
     ], sort_keys=True)

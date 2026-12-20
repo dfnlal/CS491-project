@@ -127,6 +127,60 @@ duvar, iç boşluk bölünmeyecek kadar inceltilir.
 - **Outline: round** yandan görünen yuvarlak parçalar içindir (ör. roketin gövdesi). Hat, simetri
   ekseni etrafında döndürülür. Yüzeydeki çizimler (pencere, gölge) genişliği bozmaz.
 
+### Birden çok fotoğraf (isteğe bağlı)
+
+Tek fotoğrafta derinlik görünmez. Cismin önden ve en az bir yandan fotoğrafı varsa derinlik
+tahmin edilmez, ölçülür. Ana pencerede **ön** fotoğrafı aç, sonra **Multiple photos...** düğmesine bas.
+Denemek için: `python main.py samples/multiview/rocket_front.png`, ardından aynı klasördeki diğer üçünü ekle.
+
+Fotoğraflar iki şekilde kullanılır: ana pencerede üç çizgiyle taranmış bir modeli **iyileştirmek** ya da
+parçaları doğrudan fotoğrafların üstünde taramak için. İkisi aynı modelde birlikte de olur.
+
+**1. Mark common points.** Aynı noktayı fotoğraflarda tek tek işaretle, `Enter` ile sonraki noktaya geç. Fotoğrafları
+hizalamaya **komşu iki fotoğraf için 2 nokta** (ör. ortak kenarın üst ve alt köşesi) yeter; dört fotoğrafta 6–8 nokta eder.
+Kesikli çizgi, noktanın diğer fotoğrafta hangi yükseklikte olması gerektiğini gösterir. Birbirini tutmayan
+işaretler kırmızı olur; işareti sürükleyerek düzelt. Düğme gibi çıkıntıların üstüne de birer nokta koymak yerlerini kesinleştirir.
+
+**2. Sweep a base.** Önce parçanın tabanını (kesitini) onu karşıdan gören herhangi bir fotoğrafta seç:
+
+- **3-point circle:** Çapın iki ucuna, sonra kenarın başka bir yerine tıkla. Daireye çok yakın olan tam daire yapılır, değilse elips kalır.
+- **Corners (3+):** Köşelere sırayla tıkla, `Enter` ya da ilk noktaya tıklayarak bitir.
+- **Freehand:** Fare düğmesini basılı tutarak kenarın çevresinden dolaş.
+- **Automatic:** Şeklin içine tıkla; renk farkından bulunur. Yanlış olanı geldiyse **Smaller** / **Larger** ile diğer
+  tahminlere geç. Parlak metal ve yansımalarda güvenilir değildir; orada diğer üçünü kullan.
+
+Sonra parçayı tara: **başka bir yandan çekilmiş** fotoğrafta parçanın bir ucundan öbür ucuna sürükle (ör. tabanı önden,
+uzunluğu yandan). Taban parçanın yukarıdan eğik görünen üst yüzüyse, aynı fotoğrafta aşağı doğru sürükle. Tarama bütün
+fotoğraflarda aynı anda görünür. **Follow the edges along the sweep** açıksa kalınlık, sürüklediğin fotoğraftaki kenarları izler.
+
+**3. Fit and correct parts.** **Fit all parts**, taranmış parçaların kenarlarını diğer fotoğraflarda arar; derinlikleri ve her
+yüzün dokusu buradan gelir. Net kenar bulunamayan yerler yazıyla bildirilir. Elle düzeltmek için parçayı fotoğrafta tıkla, sonra:
+
+- beyaz noktayı ya da iki nokta arasındaki çizgiyi sürükle (arka plana taşan kenarı içeri çekmek gibi),
+- çizgiye çift tıklayarak nokta ekle, `Delete` ile son dokunduğunu sil, `Ctrl+Z` ile geri al.
+
+Şekli, parçanın tarandığı fotoğraf ve ona dik olanlardan ilki belirler. Karşıdan çekilmiş fotoğraftaki çizgi yalnızca dokunun yerini ayarlar.
+
+**Yalnızca noktalarla çalışmak** isteyenler için iki yol daha vardır; daha çok nokta isterler:
+
+- **Body from two outlines:** Parçanın dış hattını önden (ya da arkadan) ve bir yandan çiz, kesitini
+  seç (**Round** / **Rectangular**), `Enter`'a bas.
+- **Flat part from points:** Kanat gibi yassı parçaların köşelerini ortak noktalardan sırayla seç, `Enter`'a bas.
+
+**Ortak noktalar her zaman kullanılır.** Fotoğraflar, işaretler aynı 3D noktada buluşacak şekilde hizalanır ve
+gerekiyorsa hafifçe bükülür. Ana pencerede tek fotoğraftan çizilen parçalar da derinliklerini üzerlerindeki ortak
+noktalardan alır; düz parçalar (**Outline: flat**) ayrıca kalınlıklarını da. Üzerinde ortak nokta olmayan parçalar turuncu
+çizilir: onların derinliği tahmindir. Bir gövdenin en yakın ve en uzak kenarı işaretliyse tek dış hat yeter.
+
+"Right", öndeki fotoğrafa bakanın sağ tarafından çekilen fotoğraftır. Ön ve arka birlikte derinlik vermez;
+en az bir yan fotoğraf gerekir. Fotoğraflar aynı yükseklikten, uzaktan ve yaklaşık 90° arayla çekilmeli;
+perspektif ve açı hatası yalnızca işaretlerin çevresinde telafi edilir. Karşıdaki fotoğrafla ortak noktası olmayan bir
+fotoğraf önce ortalanır, **Fit** ile parçaların kenarlarına göre yerine oturur.
+
+**Doku:** Her yüzey rengini, onu en karşıdan gören ve önünde başka parça olmayan fotoğraftan alır. Fotoğrafı olmayan
+yüz karşı tarafın görüntüsünü kopyalar; üst ve alt yüzler ön fotoğrafı kullanır. Cismin kenarına taşan arka plan
+renk farkından bulunup boyanır. Bunu kapatmak için **View > Fill background in texture** seçeneğini kaldır.
+
 ### 3D görünüm ve düzenleme
 
 **Show 3D** (`Ctrl+3`) modeli ayrı bir pencerede gösterir. Listeden bir parça seçip
@@ -191,6 +245,14 @@ Kaydetme yarıda kalırsa eski proje dosyası olduğu gibi durur.
 | `threesweep/sweep.py` | Profili eksen boyunca taşıma ve kenarlara yapıştırma, boyut kısıtları | Bölüm 4 "Sweeping" |
 | `threesweep/freeform.py` | Serbest kesitler: B-spline eğri, kapak, duvar, LOD ve collider kuralları | Bizim eklememiz |
 | `threesweep/outline.py` | Dış hattan düz levha ya da dönel parça | Bizim eklememiz |
+| `threesweep/multiview.py` | Birden çok fotoğraf: hizalama, ortak noktalar, ölçülen parçalar | Bizim eklememiz |
+| `threesweep/refine.py` | Taranmış parçaları diğer fotoğraflara oturtma: kenar arama, derinlik, dokunun yeri | Bizim eklememiz |
+| `threesweep/adjust.py` | Parçaların her fotoğraftaki düzeltilebilir dış hatları, otomatik oturtma | Bizim eklememiz |
+| `threesweep/basesweep.py` | Herhangi bir fotoğrafta seçilen tabanı başka bir fotoğrafta tarama | Bizim eklememiz |
+| `threesweep/shapes.py` | Taban seçimi: üç noktalı daire, köşeler, serbest çizim, otomatik | Bizim eklememiz |
+| `threesweep/atlas.py` | Birden çok fotoğraftan doku: her yüzey kendi fotoğrafından | Bizim eklememiz |
+| `threesweep/multiview_window.py` | Dört fotoğraflı pencere (PyQt6) | – |
+| `threesweep/multiview_tools.py` | O penceredeki tarama ve düzeltme araçları (PyQt6) | – |
 | `threesweep/section_editor.py` | Serbest kesit düzenleyicisi (PyQt6) | – |
 | `threesweep/union.py` | Dışa aktarırken parçaları tek kapalı mesh'te birleştirme (Manifold) | Bizim eklememiz |
 | `threesweep/files.py` | Güvenli kaydetme, kaydedilmemiş değişikliği bulma | – |

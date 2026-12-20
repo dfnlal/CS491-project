@@ -53,6 +53,7 @@ class SweepResult:
     us: np.ndarray  # (N, 3)
     scales: np.ndarray  # (N,) size of each slice relative to the profile
     hits: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # image points
+    measured: bool = False  # the depth is known (see multiview.py), not just assumed
 
     @property
     def kind(self):
@@ -81,6 +82,10 @@ class SweepResult:
     def radii(self):
         """Approximate half-width of each slice (circle: the radius)."""
         return self.scales * np.linalg.norm(self.profile.shape, axis=1).max()
+
+    def sizes(self):
+        """(N, 1 or more) what a simpler version of the part has to keep, see gameready.py."""
+        return self.radii()[:, None]
 
     def length(self):
         return float(np.linalg.norm(np.diff(self.centers, axis=0), axis=1).sum())

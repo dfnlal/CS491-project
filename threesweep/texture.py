@@ -30,16 +30,17 @@ def parts_silhouette(results, shape):
     return out > 0
 
 
-def filled_texture(image_bgr, results, object_mask=None, band=15, shrink=3):
+def filled_texture(image_bgr, results, object_mask=None, band=15, shrink=3, silhouette=None):
     """The photo with the background near the parts painted over.
 
     With an accepted object selection, that outline says what is object;
     without one, the parts' own outline does. Either is pulled in by
     `shrink` pixels so that the mixed pixels along it are repainted too.
+    silhouette: the parts' outline in this photo, if it is not the front one.
     """
     if not results:
         return image_bgr
-    sil = parts_silhouette(results, image_bgr.shape[:2]).astype(np.uint8)
+    sil = (parts_silhouette(results, image_bgr.shape[:2]) if silhouette is None else silhouette).astype(np.uint8)
     kernel = np.ones((2 * shrink + 1,) * 2, np.uint8)
     if object_mask is not None:
         keep = (cv2.erode(object_mask.astype(np.uint8), kernel) > 0) & (sil > 0)

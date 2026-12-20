@@ -47,7 +47,10 @@ def is_simple(poly):
     d2 = _cross(b[i] - a[i], b[j] - a[i])
     d3 = _cross(b[j] - a[j], a[i] - a[j])
     d4 = _cross(b[j] - a[j], b[i] - a[j])
-    return not bool(np.any((d1 * d2 <= 0) & (d3 * d4 <= 0)))
+    # Two sides on one line pass both tests; they only touch if their extents overlap.
+    overlap = np.all((np.maximum(a[i], b[i]) >= np.minimum(a[j], b[j]))
+                     & (np.maximum(a[j], b[j]) >= np.minimum(a[i], b[i])), axis=1)
+    return not bool(np.any((d1 * d2 <= 0) & (d3 * d4 <= 0) & overlap))
 
 
 def distance_to_outline(points, poly):

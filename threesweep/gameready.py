@@ -60,7 +60,7 @@ def simplify_slices(result, tolerance):
     n = len(result.centers)
     if tolerance <= 0 or n <= 2:
         return np.arange(n)
-    feats = np.concatenate([result.centers, result.radii()[:, None]], axis=1)
+    feats = np.concatenate([result.centers, result.sizes()], axis=1)
     size = max(float(np.ptp(result.centers, axis=0).max()), 2.0 * float(result.radii().max()), 1e-9)
     tol = tolerance * size
     keep = {0, n - 1}

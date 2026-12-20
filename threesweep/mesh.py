@@ -15,6 +15,7 @@ class PartMesh:
     vertices: np.ndarray  # (V, 3) world space, units = pixels
     faces: np.ndarray  # (F, 3) counterclockwise seen from outside
     uv: np.ndarray  # (V, 2) texture coordinates into the photo
+    weld: np.ndarray = None  # (V,) equal for copies of one vertex with different uv, see atlas.py
 
 
 MAX_WALL = 0.9  # wall thickness as a fraction of the profile's half-size

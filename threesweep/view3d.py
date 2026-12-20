@@ -188,7 +188,8 @@ class View3D(QWidget):
         for mesh in meshes:
             verts = to_display(mesh.vertices, self.origin)
             item = TexturedMesh(
-                self.photo, LIGHT, vertexes=verts, faces=mesh.faces, uv=mesh.uv, smooth=mesh.kind != "rect"
+                self.photo, LIGHT, vertexes=verts, faces=mesh.faces, uv=mesh.uv, smooth=mesh.kind != "rect",
+                weld=mesh.weld,
             )
             self.view.addItem(item)
             self.items.append(item)
@@ -333,7 +334,7 @@ class View3D(QWidget):
     def update_part(self, row):
         mesh = self.model.part_mesh(row, self.lod)
         verts = to_display(mesh.vertices, self.origin)
-        self.items[row].setMeshData(vertexes=verts, faces=mesh.faces, uv=mesh.uv, smooth=mesh.kind != "rect")
+        self.items[row].setMeshData(vertexes=verts, faces=mesh.faces, uv=mesh.uv, smooth=mesh.kind != "rect", weld=mesh.weld)
         self.show_axis(row)
         self.draw_colliders()
 
