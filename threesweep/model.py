@@ -8,7 +8,8 @@ changing the edge sensitivity).
 import base64
 import copy
 import json
-from dataclasses import asdict, dataclass, field, replace
+import uuid
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 
 import cv2
@@ -17,14 +18,22 @@ from scipy.spatial import cKDTree
 
 from .atlas import build_atlas
 from .depth import should_flip
-from .edges import EdgeMap, load_image
+from .edges import EdgeMap, load_image_alpha
 from .gameready import LOD_LEVELS, lod_args, part_colliders
 from .geometry import normalize, rotation_between
 from .multiview import MULTIVIEW_KINDS, PLATE_THICKNESS, MultiView
 from .files import write_text_safely
 from .mesh import part_mesh, transform_vertices
+from .attachments import place_attachments
 from .sweep import SweepOptions, build_primitive
 from .texture import filled_texture
+
+PROJECT_VERSION = 2
+UNDO_LIMIT = 50
+
+
+def new_part_id():
+    return uuid.uuid4().hex[:8]
 
 
 def mask_to_text(mask):
@@ -65,6 +74,27 @@ class PartSpec:
     hollow: bool = False
     wall: float = 0.15  # wall and floor thickness, as a fraction of the radius
     open_end: str = "start"  # "start": the end where the profile was drawn; or "end"
+    # identity, kept in the project file so a part stays the same part
+    id: str = field(default_factory=new_part_id)
+    source: str = "manual"  # "manual" (drawn) or "proposed" (suggested by the app)
+    color: int = -1  # palette index, fixed when the part is added
+    mask: str = ""  # the part's image region (mask_to_text), "" for drawn parts
+    parent: str = ""  # id of the part it is attached to
+    locked: bool = False
+    depth_offset: float = 0.0  # extra depth after attachment, from a side-view drag
+    pin_start: bool = False  # the axis start stays put while the other end is dragged
+    pin_end: bool = False
+    end_depth: list = field(default_factory=lambda: [0.0, 0.0])  # extra depth at each axis end
+    hold_ends: bool = False
+    # one attachment per endpoint: free, proposed, review, or attached
+    attach_start: dict = field(default_factory=dict)
+    attach_end: dict = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data):
+        """Ignores keys this version does not know, e.g. from a newer file."""
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in known})
 
     def hollow_args(self):
         return (self.wall, self.open_end) if self.hollow else None
@@ -79,6 +109,7 @@ class PartSpec:
             radius_mode=self.radius_mode,
             flip_depth=self.flip_depth,
             flat_curves=self.flat_curves,
+            hold_ends=self.hold_ends,
         )
 
     def to_dict(self):
@@ -87,7 +118,7 @@ class PartSpec:
         for key in ("s1", "s2", "s3"):
             d[key] = [float(x) for x in d[key]]
         d["axis"] = [[float(x), float(y)] for x, y in d["axis"]]
-        for key in ("translate", "rotate", "scale"):
+        for key in ("translate", "rotate", "scale", "end_depth"):
             d[key] = [float(x) for x in d[key]]
         d["outlines"] = {v: [[float(x), float(y)] for x, y in p] for v, p in self.outlines.items()}
         if self.kind not in MULTIVIEW_KINDS:  # projects with one photo stay readable for versions without multi-view
@@ -111,8 +142,11 @@ class Model:
         self.fill_texture = True
         self.back_texture = "repeat"  # see mesh.back_to_front
         self.sensitivity = 1.0
+        self.alpha = None  # the image's own transparency, if it has one
         self.specs = []
         self.results = []
+        self.failed = []  # ids of parts the last rebuild could not rebuild
+        self.history = []  # part lists before each undoable action
 
     @property
     def image_size(self):
@@ -120,9 +154,9 @@ class Model:
         return w, h
 
     def load_image(self, path, sensitivity=None):
-        self.image = load_image(path)
+        self.image, self.alpha = load_image_alpha(path)
         self.image_path = str(Path(path).resolve())
-        self.specs, self.results = [], []
+        self.specs, self.results, self.history = [], [], []
         self.mask = None
         self.multiview = MultiView()
         self.set_sensitivity(self.sensitivity if sensitivity is None else sensitivity)
@@ -145,12 +179,65 @@ class Model:
         result = build_primitive(spec.kind, spec.s1, spec.s2, spec.s3, spec.axis, self.edge_map, spec.options())
         return self.multiview.refine(result, spec.outlines)
 
-    def add_part(self, spec):
+    def add_part(self, spec, record=True):
+        """Build and attach a new part. record=False when the caller has
+        already saved an undo step, e.g. for several parts added at once."""
         result = self.build(spec)
-        attach_depth(result, self.results)
+        self._attach(spec, result, {s.id: r for s, r in zip(self.specs, self.results)}, self.results)
+        if record:
+            self.checkpoint()
+        if spec.color < 0:
+            spec.color = self.next_color()
         self.specs.append(spec)
         self.results.append(result)
         return result
+
+    def next_color(self):
+        return max((s.color for s in self.specs), default=-1) + 1
+
+    def index_of(self, part_id):
+        return next((i for i, s in enumerate(self.specs) if s.id == part_id), None)
+
+    def update_part(self, part_id, spec):
+        """Replace a part's spec. Returns None, or the reason it could not
+        be built; then the part keeps its previous spec and shape."""
+        i = self.index_of(part_id)
+        if i is None:
+            return "no such part"
+        if self.specs[i].locked:
+            return "this part is locked"
+        try:
+            self.build(spec)
+        except ValueError as err:
+            return str(err)
+        self.checkpoint()
+        spec.id = part_id
+        spec.locked = self.specs[i].locked
+        self.specs = self.specs[:i] + [spec] + self.specs[i + 1:]
+        self.rebuild([part_id])
+        return None
+
+    # --- undo --------------------------------------------------------------
+
+    def checkpoint(self):
+        """Remember the part list before an action, so undo can restore it.
+
+        Actions that change a part replace its spec instead of editing it,
+        so the stored list still holds the old specs. 3D edits made in the
+        3D view change the spec itself and are not undone.
+        """
+        self.history.append((list(self.specs), list(self.results)))
+        del self.history[:-UNDO_LIMIT]
+
+    def can_undo(self):
+        return bool(self.history)
+
+    def undo(self):
+        if not self.history:
+            return False
+        self.specs, self.results = (list(x) for x in self.history.pop())
+        self.rebuild()
+        return True
 
     def depth_suggestions(self, nearness):
         """Indices of the parts that the depth map says lean the other way.
@@ -181,29 +268,100 @@ class Model:
         return gap > tolerance * np.ptp(now, axis=0).max()
 
     def flip_parts(self, indices):
-        for i in indices:
-            self.specs[i].flip_depth = not self.specs[i].flip_depth
+        self.checkpoint()
+        self.specs = [replace(s, flip_depth=not s.flip_depth) if i in indices else s for i, s in enumerate(self.specs)]
         self.rebuild()
 
     def remove_last(self):
         if self.specs:
-            self.specs.pop()
-            self.results.pop()
+            self.checkpoint()
+            self.specs, self.results = self.specs[:-1], self.results[:-1]
 
     def clear(self):
+        if self.specs:
+            self.checkpoint()
         self.specs, self.results = [], []
 
-    def rebuild(self):
-        keep_specs, keep_results = [], []
-        for spec in self.specs:
+    def rebuild(self, changed_ids=None):
+        """Rebuild parts, e.g. after the edges changed.
+
+        changed_ids: rebuild only those parts and the parts attached to
+        them. None rebuilds every unlocked part. A locked part keeps its
+        previous shape. A part that cannot be built any more keeps its
+        previous shape and is listed in `failed`. Only a part that never
+        had a shape (e.g. from a damaged project file) is dropped.
+        """
+        previous = {s.id: r for s, r in zip(self.specs, self.results)}
+        need = None if changed_ids is None else self._with_dependants(changed_ids)
+        built, self.failed = {}, []
+        for spec in self._parent_first():
+            keep = spec.id in previous and (
+                spec.locked or (need is not None and spec.id not in need)
+            )
+            if keep:
+                built[spec.id] = previous[spec.id]
+                continue
             try:
                 result = self.build(spec)
             except ValueError:
-                continue
-            attach_depth(result, keep_results)
-            keep_specs.append(spec)
-            keep_results.append(result)
-        self.specs, self.results = keep_specs, keep_results
+                self.failed.append(spec.id)
+                result = previous.get(spec.id)
+                if result is None:
+                    continue
+            else:
+                earlier = [built[s.id] for s in self.specs if s.id in built]
+                self._attach(spec, result, built, earlier)
+            built[spec.id] = result
+        self.specs = [s for s in self.specs if s.id in built]
+        self.results = [built[s.id] for s in self.specs]
+
+    def _attach(self, spec, result, built, earlier):
+        parent = built.get(spec.parent) if spec.parent else None
+        attach_depth(result, earlier, parent=parent)
+        place_attachments(result, spec, built, hollow=spec.hollow, wall=spec.wall)
+        if spec.depth_offset:
+            result.centers[:, 2] += float(spec.depth_offset)
+        apply_end_depth(result, spec.end_depth)
+
+    def _with_dependants(self, changed_ids):
+        need = set(changed_ids)
+        grew = True
+        while grew:
+            grew = False
+            for spec in self.specs:
+                if spec.id in need:
+                    continue
+                if any(target in need for target in self._targets(spec)):
+                    need.add(spec.id)
+                    grew = True
+        return need
+
+    def _targets(self, spec):
+        found = []
+        if spec.parent:
+            found.append(spec.parent)
+        for att in (spec.attach_start, spec.attach_end):
+            target = (att or {}).get("target") or ""
+            if target and (att or {}).get("state") in ("attached", "proposed", "review"):
+                found.append(target)
+        return found
+
+    def _parent_first(self):
+        remaining = list(self.specs)
+        ordered, placed = [], set()
+        ids = {s.id for s in self.specs}
+        while remaining:
+            ready = [
+                s for s in remaining
+                if all(target in placed or target not in ids for target in self._targets(s))
+            ]
+            if not ready:
+                ready = list(remaining)
+            for spec in ready:
+                ordered.append(spec)
+                placed.add(spec.id)
+                remaining.remove(spec)
+        return ordered
 
     def atlas(self):
         """Texture made from several photos, or None with just one (see atlas.py)."""
@@ -301,7 +459,7 @@ class Model:
 
         image_ref = reference(self.image_path)
         data = {
-            "version": 1,
+            "version": PROJECT_VERSION,
             "image": image_ref,
             "sensitivity": self.sensitivity,
             "fill_texture": self.fill_texture,
@@ -327,11 +485,36 @@ class Model:
         self.back_texture = data.get("back_texture", "repeat")
         if data.get("mask"):
             self.set_mask(mask_from_text(data["mask"]))
-        self.specs = [PartSpec(**p) for p in data["parts"]]
+        # Version 1 files have no ids or colors; parts get new ones in order.
+        self.specs = [PartSpec.from_dict(p) for p in data["parts"]]
+        for i, spec in enumerate(self.specs):
+            if spec.color < 0:
+                spec.color = i
         self.rebuild()
 
 
-def attach_depth(result, others):
+def apply_end_depth(result, end_depth):
+    """Add a depth offset that changes from one axis end to the other.
+
+    Dragging one end in the side view moves that end. A pinned other end
+    keeps the depth it already has.
+    """
+    if end_depth is None or len(end_depth) < 2:
+        return
+    start, end = float(end_depth[0]), float(end_depth[1])
+    if start == 0.0 and end == 0.0:
+        return
+    centers = result.centers
+    lengths = np.linalg.norm(np.diff(centers, axis=0), axis=1)
+    distance = np.concatenate([[0.0], np.cumsum(lengths)])
+    if distance[-1] < 1e-6:
+        centers[:, 2] += start
+        return
+    t = distance / distance[-1]
+    centers[:, 2] += (1.0 - t) * start + t * end
+
+
+def attach_depth(result, others, parent=None):
     """Move a new part in depth so the ends that touch earlier parts sit on
     their axes, e.g. a mug handle on the mug's body.
 
@@ -339,35 +522,60 @@ def attach_depth(result, others):
     with a single photo, each part's depth is otherwise only known up to an
     offset, so touching parts would float in front of or behind each other.
     """
-    if not others:
+    pool = [parent] if parent is not None else list(others)
+    if not pool:
         return
-    targets = {}  # end index -> depth it should have
+    contacts = {}  # end index -> (distance, other part, slice index on it)
     own_r = result.radii()
     for end in () if result.measured else (0, len(result.centers) - 1):
         p = result.centers[end, :2]
-        best = None
-        for other in others:
+        for j, other in enumerate(pool):
             d = np.linalg.norm(other.centers[:, :2] - p, axis=1)
             k = int(np.argmin(d))
-            if d[k] <= 1.1 * other.radii()[k] + 2.0 * own_r[end] + 5.0 and (best is None or d[k] < best[0]):
-                best = (d[k], other.centers[k, 2])
-        if best is not None:
-            targets[end] = best[1]
-    if not targets:
+            if d[k] <= 1.1 * other.radii()[k] + 2.0 * own_r[end] + 5.0 and (end not in contacts or d[k] < contacts[end][0]):
+                contacts[end] = (d[k], j, k)
+    if not contacts:
         return
+
+    def target(end):
+        _, j, k = contacts[end]
+        return pool[j].centers[k, 2]
 
     c = result.centers
     first, last = 0, len(c) - 1
     span = c[last, :2] - c[first, :2]
-    if len(targets) == 2 and span @ span > 1.0:
-        # Both ends touch: tilt the part's plane (depth linear in image
-        # position) so each end lands on its own spot.
-        a = targets[first] - c[first, 2]
-        g = ((targets[last] - c[last, 2]) - a) * span / (span @ span)
+    if len(contacts) == 2 and span @ span > 1.0 and _spans_two_spots(result, pool, contacts[first], contacts[last]):
+        # Both ends touch, at different places: tilt the part's plane
+        # (depth linear in image position) so each end lands on its own spot.
+        a = target(first) - c[first, 2]
+        g = ((target(last) - c[last, 2]) - a) * span / (span @ span)
         c[:, 2] += a + (c[:, :2] - c[first, :2]) @ g
         _refit_frames(result)
     else:
-        result.centers[:, 2] += float(np.mean([z - c[e, 2] for e, z in targets.items()]))
+        # One contact, or a short part whose two ends sit at the same spot
+        # (a cap or a neck on a bottle): keep the drawn tilt and move the
+        # part so its closest end meets the other part.
+        end = min(contacts, key=lambda e: contacts[e][0])
+        result.centers[:, 2] += target(end) - c[end, 2]
+
+
+def _spans_two_spots(result, others, contact_a, contact_b, min_gap=0.3):
+    """True for a part like a mug handle: its ends touch clearly different
+    places (on two parts, or far apart along one part's axis) and its middle
+    lies outside the part it touches."""
+    _, ja, ka = contact_a
+    _, jb, kb = contact_b
+    if ja != jb:
+        return True
+    other = others[ja]
+    along = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(other.centers[:, :2], axis=0), axis=1))])
+    own_length = float(np.linalg.norm(np.diff(result.centers[:, :2], axis=0), axis=1).sum())
+    if abs(along[ka] - along[kb]) < min_gap * own_length:
+        return False
+    mid = result.centers[len(result.centers) // 2, :2]
+    d = np.linalg.norm(other.centers[:, :2] - mid, axis=1)
+    k = int(np.argmin(d))
+    return bool(d[k] > other.radii()[k])
 
 
 def _refit_frames(result):

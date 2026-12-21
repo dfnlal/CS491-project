@@ -29,6 +29,10 @@ def main():
         path = out / f"low_contrast_{name}.png"
         cv2.imencode(".png", synthetic.low_contrast(maker()[0]))[1].tofile(str(path))
         print("wrote", path)
+    for name, maker in synthetic.SCENES.items():
+        path = out / f"{name}.png"
+        cv2.imencode(".png", maker().image)[1].tofile(str(path))
+        print("wrote", path)
 
 
 if __name__ == "__main__":

@@ -39,6 +39,7 @@ class SweepOptions:
     radius_mode: str = "free"  # "free", "constant" or "linear" size along the axis
     flip_depth: bool = False  # use the other depth solution for the profile
     flat_curves: bool = True  # curved cylinder axes lie parallel to the photo (paper's assumption)
+    hold_ends: bool = False  # keep the stroke's two ends, and the direction they are approached from
     spacing: float = 5.0  # pixels between slices (paper: 5)
     max_change: float = 0.2  # largest size change between slices (paper: 20%)
     snap: bool = True
@@ -157,7 +158,7 @@ def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
         cz = profile.center[2] + grad @ (pts[i] - pts[0])
         scale = scales[-1]
 
-        if snapping:
+        if snapping and not (options.hold_ends and (i < 2 or i >= len(pts) - 2)):
             v = np.cross(axis, u)
             ring = profile.shape * scale
             side = (ring[:, 0:1] * u[:2] + ring[:, 1:2] * v[:2]) @ n2
@@ -192,6 +193,11 @@ def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
     if len(centers) >= 7:
         # Snapping recenters each slice on its own; smooth out the jitter.
         centers[:, :2] = smooth_polyline(centers[:, :2], 2.0)
+    if options.hold_ends and len(centers) >= 2:
+        centers[0, :2] = to_world2(stroke_img[0])
+        centers[-1, :2] = to_world2(stroke_img[-1])
+        _hold_approach(centers, stroke_img)
+        axes, us = _refit_frames(centers, us[0])
 
     return SweepResult(
         profile=profile,
@@ -201,6 +207,31 @@ def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
         scales=scales,
         hits=np.array(hits).reshape(-1, 2),
     )
+
+
+def _hold_approach(centers, stroke_img):
+    """Keep the direction of the first and last stroke segments after smoothing."""
+    stroke = np.asarray(stroke_img, float)
+    if len(centers) < 3 or len(stroke) < 2:
+        return
+    start = stroke[1] - stroke[0]
+    end = stroke[-1] - stroke[-2]
+    for index, direction, sign in ((1, start, 1), (-2, end, -1)):
+        if np.linalg.norm(direction) < 1e-6:
+            continue
+        step = float(np.linalg.norm(centers[index, :2] - centers[index - sign, :2]))
+        step = max(step, 1.0)
+        centers[index, :2] = centers[index - sign, :2] + sign * to_world2(normalize(direction)) * step
+
+
+def _refit_frames(centers, u0):
+    axes = normalize(np.gradient(centers, axis=0))
+    u = np.asarray(u0, float) - (np.asarray(u0, float) @ axes[0]) * axes[0]
+    us = [normalize(u)]
+    for i in range(1, len(axes)):
+        u = rotation_between(axes[i - 1], axes[i]) @ us[-1]
+        us.append(normalize(u - (u @ axes[i]) * axes[i]))
+    return axes, np.array(us)
 
 
 def _apply_radius_mode(scales, centers, mode):

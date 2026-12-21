@@ -15,20 +15,58 @@ from .silhouette import plain_background_silhouette
 
 
 def load_image(path, max_size=1600):
-    """Read an image as BGR, shrinking it so its longer side is at most max_size.
+    """Read an image as BGR, shrinking it so its longer side is at most max_size."""
+    return load_image_alpha(path, max_size)[0]
+
+
+def load_image_alpha(path, max_size=1600):
+    """(BGR image, alpha or None), both shrunk so the longer side is at most max_size.
 
     cv2.imread cannot open paths with non-ASCII characters on Windows
     (e.g. Turkish letters), so the bytes are read with NumPy first.
+    An image with transparency (e.g. a sprite) is laid over a flat color
+    that stands out from the object's outline, so its edges are found;
+    alpha is None when the image has no transparent pixels.
     """
     data = np.fromfile(str(Path(path)), dtype=np.uint8)
-    image = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    raw = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
+    alpha = None
+    if raw is not None and raw.ndim == 3 and raw.shape[2] == 4:
+        if raw.dtype != np.uint8:
+            raw = (raw / 257).astype(np.uint8)
+        if (raw[..., 3] < 255).any():
+            alpha = raw[..., 3]
+            image = composite_over_flat(raw[..., :3], alpha)
+        else:
+            image = np.ascontiguousarray(raw[..., :3])
+    else:
+        # IMREAD_COLOR also turns photos the right way up (EXIF orientation).
+        image = cv2.imdecode(data, cv2.IMREAD_COLOR)
     if image is None:
         raise ValueError(f"Could not read image: {path}")
     h, w = image.shape[:2]
     s = max_size / max(h, w)
     if s < 1.0:
-        image = cv2.resize(image, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
-    return image
+        size = (round(w * s), round(h * s))
+        image = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+        if alpha is not None:
+            alpha = cv2.resize(alpha, size, interpolation=cv2.INTER_AREA)
+    return image, alpha
+
+
+BACKDROPS = np.array([[255, 255, 255], [0, 0, 0], [128, 128, 128]], float)
+FINE_EDGES = 0.5  # threshold of EdgeMap.fine_edges, relative to the main edges
+
+
+def composite_over_flat(bgr, alpha):
+    """Lay a transparent image over whichever of white, black or gray
+    differs most from the colors along the object's outline."""
+    solid = alpha > 127
+    ring = solid & ~(cv2.erode(solid.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0)
+    edge_color = bgr[ring].mean(axis=0) if ring.any() else np.full(3, 128.0)
+    backdrop = BACKDROPS[np.argmax(np.linalg.norm(BACKDROPS - edge_color, axis=1))]
+    a = alpha.astype(float)[..., None] / 255.0
+    return np.round(a * bgr + (1 - a) * backdrop).astype(np.uint8)
 
 
 class EdgeMap:
@@ -40,6 +78,7 @@ class EdgeMap:
         otsu, _ = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         high = max(float(otsu), 20.0) / max(sensitivity, 1e-3)
         self.edges = cv2.Canny(blurred, 0.5 * high, high, L2gradient=True) > 0
+        self.blurred, self.high, self._fine = blurred, high, None
         # Canny edges are 1 px thin; a ray stepping half a pixel can slip
         # between diagonal pixels, so hits are tested on a slightly thicker mask.
         self.hit_mask = cv2.dilate(self.edges.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
@@ -74,6 +113,15 @@ class EdgeMap:
         self.hit_mask |= thick
         self.mask = mask.astype(bool)
         self.reach = cv2.dilate(m, np.ones((2 * margin + 1,) * 2, np.uint8)) > 0
+
+    def fine_edges(self):
+        """Edges at a lower threshold, including softer ones such as the rim
+        of a can's top against its side. For reading a part's shape (fitting),
+        not for snapping, where they would catch on shading."""
+        if self._fine is None:
+            high = FINE_EDGES * self.high
+            self._fine = cv2.Canny(self.blurred, 0.5 * high, high, L2gradient=True) > 0
+        return self._fine
 
     def _on_object(self, p):
         x, y = int(round(p[0])), int(round(p[1]))

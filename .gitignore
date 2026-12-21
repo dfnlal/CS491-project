@@ -6,6 +6,12 @@ venv/
 .vscode/
 .idea/
 
+# local AI agent rules (Cursor, Antigravity, Codex, Claude)
+.cursor/
+.agent/
+AGENTS.md
+CLAUDE.md
+
 # downloaded AI models (tools/download_models.py)
 models/
 

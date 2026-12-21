@@ -84,7 +84,8 @@ gövdesine oturur. Kulp gibi parçaları çizerken profile **gövdeyle birleşti
 Model ayrıca otomatik olarak dik duracak şekilde döndürülür. Fotoğraf genelde biraz yukarıdan
 çekildiği için, bu yapılmazsa kupa geriye yatık çıkardı.
 
-`Esc` çizimi iptal eder, `Ctrl+Z` son parçayı siler. Fare tekerleği yakınlaştırır,
+`Esc` çizimi iptal eder, `Ctrl+Z` son işlemi geri alır, `Ctrl+Shift+Z` yineler (parça ekleme ve
+silme, seçenekler, 3D görünümdeki taşıma, döndürme ve ölçekleme). Fare tekerleği yakınlaştırır,
 sağ ya da orta tuşla sürükleyince görüntü kayar.
 
 Soldaki seçenekler (makaledeki kısıtlar). Seçili parça yokken bundan sonra çizilecek parçalar, seçiliyken o parça içindir:
@@ -113,6 +114,53 @@ Kabul edilen sınır yeşil çizilir. Parçalar çizilirken, fotoğrafta kenarı
 bu sınıra yapışır ve nesnenin dışındaki kenarları dikkate almaz. Daha önce çizilmiş parçalar da
 yeni sınıra göre yeniden hesaplanır. **Clear selection** seçimi kaldırır. Seçim proje dosyasına
 kaydedilir. Model (MobileSAM, Apache 2.0) bilgisayarda çalışır, fotoğraf hiçbir yere gönderilmez.
+
+### Seçime parça oturtma (AI)
+
+Seçim kabul edildikten sonra **Fit part to selection (AI)** düğmesi, çizgi çizmeden seçime
+uyan bir parça ekler. Program seçimin şeklinden üç çizgiyi kendisi çıkarır. Yuvarlak parçada
+uçtaki elipsi ve ortadan geçen düz ekseni bulur. Kutuda altıgen dış hattı ve görünen yüzü bulur.
+Birkaç yorumu dener ve seçime en iyi oturanı seçer. Durum çubuğu seçilen şekli ve boyut kipini
+yazar (ör. "box section · straight axis · constant size"). Eklenen parça elle çizilmiş gibi
+düzenlenir, `Ctrl+Z` ile geri alınır. Şimdilik tek parçalı, düz eksenli nesneler için: teneke
+kutu, koni biçimli bardak, sandık, şişe gövdesi. Kapaklı şişe gibi birden fazla parçalı bir seçimde
+"No round or box shape fits" der; onu **Suggest parts** böler.
+
+### Parça önerisi (AI)
+
+**Suggest parts (AI)**, fotoğraftaki nesneyi parçalara ayırıp her birinin 3D süpürmesini
+çizer. Önce renkli numaralı bölgeler görünür, sonra süpürmeler teker teker eklenir. Sağdaki
+listede "Part 1 · round section · straight axis" gibi bir satır vardır. Düzenlemek için
+önce listeden parçayı seç: fotoğrafta yalnızca o parçanın tutamaçları oynar. Üst üste
+binen bölgelerde tıklamak seçimi başka parçaya kaçırmaz. Alttaki ikinci görünüm
+yandan bakar, böylece kapak gövdenin üstünde mi yoksa havada mı belli olur.
+
+`Enter` hepsini kabul eder, `Esc` taslağı siler. Kabul edilen parçalar elle çizilmiş gibi
+düzenlenir. `Ctrl+Z` kabul edilen parçaların hepsini bir adımda siler. Parça henüz oturmamışsa
+listede "unresolved" yazar; eğri parçalar (kulp) sonraki adımda düzelir.
+
+Kabul etmeden önce taslak düzeltilir. Listeden bir parça seçince sağda **Shape**, **Axis** ve
+**Size** kutuları vardır: Auto önerilen süpürmeyi bırakır, Round veya Box listedeki o şekli
+seçer, yoksa parçayı yeniden uydurur. Seçili parçanın üstünde s1, s2, s3 ve eksen tutamaçları
+görünür; birini sürüklemek yalnızca o parçayı canlı yeniden çizer. **Split** ile parçanın
+üstünden bir çizgi çekilir, **Merge** dokunan parçayı birleştirir, **Brush +** / **Brush -**
+maskeyi boyar, **Add part** kaçan bir parçaya tıklayınca seçim modeliyle yeni bölge ekler.
+**Exclude** parçayı gri yapar ve kabulün dışında bırakır. "unresolved" bir parça varken
+**Accept all** kapalıdır: o parçayı seçip üç çizgiyi elle çiz, ya da dışarıda bırak. Çizim
+o parçanın maskesine yapışır. "review" yazan parçada diğer şekil de soluk çizilir.
+
+Eğri parçalar (kupa kulpu, bükülmüş boru) iskeletlerinden bulunur. Listede
+"round section · curved axis" yazar. Kulpun gövdeye değen uçları birleşimdir; kulp
+gövdeye bağlanır ve yandan bakışta iki uç da gövdeye oturur. Suggest parts her ucu ayrı
+bir birleşim olarak gövdenin yüzeyine oturtur; elle sürüklemek yalnızca düzeltmek içindir.
+Bir uç başka parçaya değmiyorsa serbest kalır. Görüntü hem birleşim hem de önde geçen
+bir parça gibi okunabiliyorsa uç "review" olur: tıklamak bağlar, Shift+tıklamak serbest
+bırakır. **Lock** seçili parçayı sabitler. Bir uca tıklamak o birleşimi sabitler
+(turkuaz) ve diğer parçayı kilitler.
+Diğer ucu sürüklemek eğriyi yeniden şekillendirir; sabitlenen uç yerinde kalır. İki uç
+da sabitken ortaya sürüklemek yalnızca kıvrımı değiştirir. Yandaki görünümde bir ucu
+yatay sürüklemek yalnızca o ucun derinliğini değiştirir. Kabul, kayıt ve yeniden
+açmada parent, kilit ve sabitlenen uçlar korunur.
 
 ### Derinlik önerisi (AI)
 
@@ -254,17 +302,57 @@ Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
 - **Export** (`.glb` ya da `.obj`): Godot, Unity ve Blender için. Her parça dosyada ayrı bir
   nesne olarak kalır. Model Y yukarı olacak şekilde, 1×1×1 kutuya sığacak boyutta ve
   zemine (Y = 0) oturmuş olarak kaydedilir. Fotoğraf doku olarak eklenir.
-  - Detay seviyesi seçilebilir. "All levels" seçilirse `_LOD0`, `_LOD1`, `_LOD2` diye üç dosya yazılır.
+  - Detay seviyesi seçilebilir. "All levels, one file each" seçilirse `_LOD0`, `_LOD1`, `_LOD2`
+    diye üç dosya yazılır. "All levels in one file (Unity LOD Group)" seçilirse tek dosya yazılır,
+    içindeki nesneler `<parça>_LOD0`, `<parça>_LOD1`, `<parça>_LOD2` adını alır.
   - **Merge parts into one closed mesh** açıksa bütün parçalar tek bir kapalı mesh'te birleştirilir
     ve içeride kalan yüzeyler silinir. Proje dosyası parçaları ayrı tutmaya devam eder. Birbirine
     değmeyen parçalar varsa program bunu söyler. Manifold kütüphanesini (Apache 2.0) kullanır.
+    "All levels in one file" ile birlikte seçilirse her detay seviyesi ayrı birleştirilir; dosyada
+    `part_0_merged_LOD0`, `_LOD1`, `_LOD2` olur ve Unity'de tek nesnelik bir LOD Group çıkar.
   - **Add physics colliders** açıksa:
-    - `.glb` dosyasına `-convcolonly` ile biten collider nesneleri eklenir. **Godot** bunları
-      içe aktarırken otomatik olarak çarpışma şekline çevirir. Blender'da ekstra nesne olarak
+    - Dosyaya (`.glb` ve `.obj`) `-convcolonly` ile biten collider nesneleri eklenir. **Godot**
+      bunları içe aktarırken otomatik olarak çarpışma şekline çevirir. **Unity**'de aynı işi
+      `unity/Editor` klasöründeki betik yapar (aşağıda). Blender'da ekstra nesne olarak
       görünürler, gizlenebilirler.
     - `<ad>_colliders.json` dosyasına tam kutu/silindir ölçüleri (serbest kesitte dışbükey
-      parçaların köşeleri) yazılır. Unity gibi motorlarda
-      collider'ları bir script ile eklemek için.
+      parçaların köşeleri) yazılır. Collider'ları kendi
+      script'iyle eklemek isteyen motorlar için.
+
+### Unity'de kullanma
+
+1. Depodaki `unity/Editor` klasörünü Unity projesinde `Assets` altına kopyala. Klasörün adı
+   `Editor` kalmalı, Unity editör betiklerini ancak öyle tanır.
+2. Uygulamada **Export**'a bas. Detail için **All levels in one file (Unity LOD Group)** seç,
+   **Add physics colliders** açık kalsın.
+3. Yazılan dosyaları Unity projesinin `Assets` klasörüne at:
+   - `.obj` seçtiysen yanındaki `.mtl`, `_texture.png` ve `_colliders.json` ile birlikte. Unity
+     `.obj` dosyasını kendisi okur, ek paket gerekmez. Collider'lar ve LOD Group doğrudan modelin
+     üstüne gelir. (Unity parçaları `.obj` içindeki `g` satırlarından ayırır; export bunları yazar.)
+   - `.glb` seçtiysen önce Package Manager'dan **glTFast** paketini kur
+     (`com.unity.cloud.gltfast`); Unity `.glb` dosyasını tek başına okuyamaz. glTFast'in içe
+     aldığı model değiştirilemediği için betik yanına `<ad>_physics.prefab` yazar. Sahneye onu koy.
+     Bu prefab `.glb` her değiştiğinde yeniden yazılır, kendi eklemelerini onun bir variant'ında tut.
+4. Model 1×1×1 birime sığar (Unity'de 1 metre), zemine oturur, önü +Z'ye bakar.
+
+Betik (`ThreeSweepImport.cs`) adı `-convcolonly` ile biten her nesneye dışbükey bir
+**Mesh Collider** ekler ve o nesneyi çizilmez yapar; `_LOD0`, `_LOD1`, ... nesnelerinden bir
+**LOD Group** kurar. Collider'lar sabittir. Modelin düşmesi ve itilmesi için köküne bir
+**Rigidbody** ekle.
+
+Çalıştığını denemek için aynı klasördeki `ThreeSweepCheck.cs` kullanılır: Unity'de
+**Tools > 3-Sweep > Check colliders**, ya da komut satırından
+
+```bash
+Unity -batchmode -projectPath <proje> -executeMethod ThreeSweep.ThreeSweepCheck.Run -logFile -
+```
+
+Projedeki her export için collider sayısına ve yerine bakar, modele ışın gönderir, top fırlatır,
+modeli Rigidbody ile zemine bırakır ve sonucu PASS / FAIL diye yazar. Model ile collider'larının
+yan yana bir resmini proje klasöründeki `Checks` klasörüne kaydeder.
+
+`.obj` yolu Unity 6000.0.38 ile bu kontrolden geçirildi (roket görselinden bir model, kutulardan
+bir masa, içi boş bir kupa). `.glb` yolu glTFast kurulu bir projede henüz denenmedi.
 
 Kaydedilmemiş parça varken yeni fotoğraf ya da proje açmak veya pencereyi kapatmak isteyince program
 önce sorar. Silinen parçalar `Ctrl+Z` ile geri gelir. Bozuk bir dosya ya da dolu bir disk açık olan işi bozmaz.
@@ -300,10 +388,19 @@ Kaydetme yarıda kalırsa eski proje dosyası olduğu gibi durur.
 | `threesweep/mesh.py` | Parçalardan kapalı mesh, fotoğraftan doku koordinatları, parça düzenleme | Bölüm 6 (doku) |
 | `threesweep/gameready.py` | LOD seviyeleri ve fizik collider'ları | Bizim eklememiz |
 | `threesweep/model.py` | Fotoğraf + parçalar, proje dosyası | – |
+| `threesweep/fitting.py` | Bir parçanın bölgesinden üç çizgiyi çıkarma (yuvarlak ve kutu, düz eksen) | Bizim eklememiz |
+| `threesweep/scoring.py` | Aday parçaları görüntüye çizip bölgeyle karşılaştırma ve sıralama | Bizim eklememiz |
+| `threesweep/foreground.py` | Nesneyi seçim, şeffaflık veya düz arka plandan bulma | Bizim eklememiz |
+| `threesweep/proposals.py` | Nesneyi MobileSAM ızgara istemleriyle parçalara ayırma | Bizim eklememiz |
+| `tools/propose_parts.py` | Önerilen parçaların renkli önizlemesi (uygulama dışı) | Bizim eklememiz |
+| `threesweep/draft.py` | Taslak parçalar, bağlanma sırası, tek adımda kabul | Bizim eklememiz |
+| `threesweep/draft_panel.py` | Taslak listesi (renk, şekil, kabul / çıkar) | Bizim eklememiz |
+| `threesweep/draftview.py` | Taslağın renkli 3D görünümü ve sabit yan görünüm | Bizim eklememiz |
 | `threesweep/segmentation.py` | Tıklamayla nesne seçimi (MobileSAM, ONNX Runtime) | – |
 | `threesweep/depth.py` | Derinlik önerisi (Depth Anything V2 Small, ONNX Runtime) | – |
 | `threesweep/texture.py` | Dokuda arka planı nesnenin renkleriyle doldurma | – |
 | `threesweep/export.py` | GLB / OBJ dışa aktarma | – |
+| `unity/Editor/` | Unity betikleri: export'u içe alırken collider ve LOD Group kurma, collider kontrolü | Bizim eklememiz |
 | `threesweep/app.py` | Ana pencere ve tek fotoğrafta çizim (PyQt6) | – |
 | `threesweep/view3d.py` | Uygulama içindeki 3D görünüm ve parça düzenleme (pyqtgraph) | – |
 | `threesweep/viewer.py` | Alternatif 3D görüntüleyici (Polyscope) | – |
