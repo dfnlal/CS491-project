@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, median_filter
 
+from .freeform import free_profile
 from .geometry import (
     normalize,
     perp,
@@ -26,6 +27,7 @@ from .geometry import (
     to_image,
     to_world2,
 )
+from .outline import OUTLINE_KINDS, build_from_outline
 from .primitives import MIN_TILT, Profile, circle_profile, rect_profile
 
 RADIUS_MODES = ("free", "constant", "linear")
@@ -37,9 +39,11 @@ class SweepOptions:
     radius_mode: str = "free"  # "free", "constant" or "linear" size along the axis
     flip_depth: bool = False  # use the other depth solution for the profile
     flat_curves: bool = True  # curved cylinder axes lie parallel to the photo (paper's assumption)
+    hold_ends: bool = False  # keep the stroke's two ends, and the direction they are approached from
     spacing: float = 5.0  # pixels between slices (paper: 5)
     max_change: float = 0.2  # largest size change between slices (paper: 20%)
     snap: bool = True
+    section: list | None = None  # control points of a free-form cross-section, or an outline
 
 
 @dataclass
@@ -50,6 +54,7 @@ class SweepResult:
     us: np.ndarray  # (N, 3)
     scales: np.ndarray  # (N,) size of each slice relative to the profile
     hits: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))  # image points
+    measured: bool = False  # the depth is known (see multiview.py), not just assumed
 
     @property
     def kind(self):
@@ -79,6 +84,10 @@ class SweepResult:
         """Approximate half-width of each slice (circle: the radius)."""
         return self.scales * np.linalg.norm(self.profile.shape, axis=1).max()
 
+    def sizes(self):
+        """(N, 1 or more) what a simpler version of the part has to keep, see gameready.py."""
+        return self.radii()[:, None]
+
     def length(self):
         return float(np.linalg.norm(np.diff(self.centers, axis=0), axis=1).sum())
 
@@ -86,14 +95,16 @@ class SweepResult:
 def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
     """Build one part from the three sweeps. All inputs are image pixel coordinates."""
     options = options or SweepOptions()
+    if kind in OUTLINE_KINDS:  # no strokes: the section holds the outline in the photo
+        return build_from_outline(kind, options.section or [], options.spacing)
     s1, s2, s3 = (np.asarray(p, dtype=float) for p in (s1, s2, s3))
     stroke_img = np.asarray(axis_stroke, dtype=float)
     if len(stroke_img) < 2 or polyline_length(stroke_img) < 2 * options.spacing:
         raise ValueError("The axis stroke is too short.")
 
     snapping = edge_map is not None and options.snap
-    if snapping and kind == "circle":
-        # Pull the diameter's ends onto the outline.
+    if snapping and kind != "rect":
+        # Pull the diameter's (or the section width's) ends onto the outline.
         reach = 0.1 * np.linalg.norm(s2 - s1) + 4.0
         s1_new = edge_map.snap_point(s1, s1 - s2, reach)
         s2_new = edge_map.snap_point(s2, s2 - s1, reach)
@@ -109,13 +120,15 @@ def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
         pts = smooth_polyline(pts, 2.0)
     d0 = normalize(pts[min(len(pts) - 1, 4)] - pts[0])
     curved = not options.straight_axis and total_turning(pts) > np.radians(45)
-    flat = kind == "circle" and curved and options.flat_curves
+    flat = kind != "rect" and curved and options.flat_curves
 
     w1, w2, w3 = to_world2(s1), to_world2(s2), to_world2(s3)
     if kind == "circle":
         profile = circle_profile(w1, w2, w3, d0, flip=options.flip_depth, flat=flat)
     elif kind == "rect":
         profile = rect_profile(w1, w2, w3, d0, flip=options.flip_depth)
+    elif kind == "free":
+        profile = free_profile(w1, w2, w3, d0, options.section or [], flip=options.flip_depth, flat=flat)
     else:
         raise ValueError(f"Unknown primitive kind: {kind}")
 
@@ -145,7 +158,7 @@ def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
         cz = profile.center[2] + grad @ (pts[i] - pts[0])
         scale = scales[-1]
 
-        if snapping:
+        if snapping and not (options.hold_ends and (i < 2 or i >= len(pts) - 2)):
             v = np.cross(axis, u)
             ring = profile.shape * scale
             side = (ring[:, 0:1] * u[:2] + ring[:, 1:2] * v[:2]) @ n2
@@ -180,6 +193,11 @@ def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
     if len(centers) >= 7:
         # Snapping recenters each slice on its own; smooth out the jitter.
         centers[:, :2] = smooth_polyline(centers[:, :2], 2.0)
+    if options.hold_ends and len(centers) >= 2:
+        centers[0, :2] = to_world2(stroke_img[0])
+        centers[-1, :2] = to_world2(stroke_img[-1])
+        _hold_approach(centers, stroke_img)
+        axes, us = _refit_frames(centers, us[0])
 
     return SweepResult(
         profile=profile,
@@ -189,6 +207,31 @@ def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
         scales=scales,
         hits=np.array(hits).reshape(-1, 2),
     )
+
+
+def _hold_approach(centers, stroke_img):
+    """Keep the direction of the first and last stroke segments after smoothing."""
+    stroke = np.asarray(stroke_img, float)
+    if len(centers) < 3 or len(stroke) < 2:
+        return
+    start = stroke[1] - stroke[0]
+    end = stroke[-1] - stroke[-2]
+    for index, direction, sign in ((1, start, 1), (-2, end, -1)):
+        if np.linalg.norm(direction) < 1e-6:
+            continue
+        step = float(np.linalg.norm(centers[index, :2] - centers[index - sign, :2]))
+        step = max(step, 1.0)
+        centers[index, :2] = centers[index - sign, :2] + sign * to_world2(normalize(direction)) * step
+
+
+def _refit_frames(centers, u0):
+    axes = normalize(np.gradient(centers, axis=0))
+    u = np.asarray(u0, float) - (np.asarray(u0, float) @ axes[0]) * axes[0]
+    us = [normalize(u)]
+    for i in range(1, len(axes)):
+        u = rotation_between(axes[i - 1], axes[i]) @ us[-1]
+        us.append(normalize(u - (u @ axes[i]) * axes[i]))
+    return axes, np.array(us)
 
 
 def _apply_radius_mode(scales, centers, mode):

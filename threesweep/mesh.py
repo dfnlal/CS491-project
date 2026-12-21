@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .freeform import inset_outline, triangulate, wall_thickness
 from .geometry import euler_matrix, project
 
 
@@ -14,6 +15,7 @@ class PartMesh:
     vertices: np.ndarray  # (V, 3) world space, units = pixels
     faces: np.ndarray  # (F, 3) counterclockwise seen from outside
     uv: np.ndarray  # (V, 2) texture coordinates into the photo
+    weld: np.ndarray = None  # (V,) equal for copies of one vertex with different uv, see atlas.py
 
 
 MAX_WALL = 0.9  # wall thickness as a fraction of the profile's half-size
@@ -43,9 +45,15 @@ def _side(rings, sharp, flip=False):
     return v, (f[:, ::-1] if flip else f)
 
 
-def _cap(ring, flip=False):
-    """Flat cap over one ring. Unflipped, it faces the way the rings advance."""
+def _cap(ring, flip=False, outline=None):
+    """Flat cap over one ring. Unflipped, it faces the way the rings advance.
+
+    outline: the ring's 2D shape when it may be concave; a fan around the
+    middle would then leave the shape, so it is triangulated instead."""
     k = len(ring)
+    if outline is not None:
+        f = triangulate(outline)
+        return ring.copy(), (f[:, ::-1] if flip else f)
     j = np.arange(k)
     f = np.stack([j, (j + 1) % k, np.full(k, k)], 1)
     return np.concatenate([ring, ring.mean(axis=0, keepdims=True)]), (f[:, ::-1] if flip else f)
@@ -61,9 +69,15 @@ def _rim(outer, inner):
     return np.concatenate([outer, inner]), f
 
 
-def inset_shape(shape, kind, wall):
-    """Profile outline moved inward by `wall` x its half-size (its radius for a circle)."""
+def inset_shape(shape, kind, wall, full=None):
+    """Profile outline moved inward by `wall` x its half-size (its radius for a circle,
+    the radius of the largest circle that fits inside for a free-form curve).
+
+    full: the free-form curve at full detail, when `shape` is a simpler
+    version, so that the wall is as thick at every detail level."""
     wall = float(np.clip(wall, 0.01, MAX_WALL))
+    if kind == "free":
+        return inset_outline(shape, wall_thickness(shape if full is None else full, wall))[0]
     if kind == "rect":
         half = np.abs(shape).max(axis=0)
         t = wall * half.min()
@@ -83,9 +97,13 @@ def hollow_layout(result, slices, wall, open_end):
     order = 1 if open_end == "start" else -1
     full = np.arange(n)[::order]  # open end -> closed end, all slices
     shape = result.profile.shape
-    half = np.abs(shape).max(axis=0).min() if result.kind == "rect" else np.linalg.norm(shape, axis=1).max()
+    wall = float(np.clip(wall, 0.01, MAX_WALL))
+    if result.kind == "free":
+        thickness = wall_thickness(shape, wall)
+    else:
+        thickness = wall * (np.abs(shape).max(axis=0).min() if result.kind == "rect" else np.linalg.norm(shape, axis=1).max())
     closed = full[-1]
-    thickness = float(np.clip(wall, 0.01, MAX_WALL)) * half * result.scales[closed]
+    thickness *= result.scales[closed]
     acc = 0.0
     floor_slice = None
     for a, b in zip(full[::-1][:-1], full[::-1][1:]):  # walk from the closed end
@@ -110,21 +128,24 @@ def primitive_mesh(result, shape=None, slices=None, hollow=None):
     `shape` and `slices` give lower-detail versions (see gameready.py).
     """
     shape = result.profile.shape if shape is None else shape
-    sharp = result.kind == "rect"
+    sharp = result.kind == "rect" or result.profile.corners
+    outline = shape if result.kind == "free" else None
     layout = hollow_layout(result, slices, *hollow) if hollow else None
     if layout is None:
         rings = result.rings(shape, slices)
-        pieces = [_side(rings, sharp), _cap(rings[0], flip=True), _cap(rings[-1])]
+        pieces = [_side(rings, sharp), _cap(rings[0], flip=True, outline=outline), _cap(rings[-1], outline=outline)]
     else:
         idx, floor = layout
         outer = result.rings(shape, idx)
-        inner = result.rings(inset_shape(shape, result.kind, hollow[0]), idx[: floor + 1])
+        inner_shape = inset_shape(shape, result.kind, hollow[0], result.profile.shape)
+        inner = result.rings(inner_shape, idx[: floor + 1])
+        inner_outline = None if outline is None else inner_shape
         pieces = [
             _side(outer, sharp),
-            _cap(outer[-1]),  # bottom, at the closed end
+            _cap(outer[-1], outline=outline),  # bottom, at the closed end
             _rim(outer[0], inner[0]),  # top edge, at the open end
             _side(inner, sharp, flip=True),  # inside wall, facing the axis
-            _cap(inner[-1], flip=True),  # floor, facing the opening
+            _cap(inner[-1], flip=True, outline=inner_outline),  # floor, facing the opening
         ]
 
     verts, faces, base = [], [], 0

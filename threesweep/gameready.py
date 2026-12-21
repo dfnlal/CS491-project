@@ -16,6 +16,7 @@ import numpy as np
 import trimesh
 from scipy.spatial.transform import Rotation
 
+from .freeform import convex_pieces, simplify_outline
 from .geometry import normalize
 from .mesh import hollow_layout, inset_shape
 
@@ -34,11 +35,18 @@ LOD_LEVELS = (
     LodLevel("LOD2", "Low", 8, 0.03),
 )
 
+# A curve may lose a bit more than the axis does; a round section then gets
+# about as many points as a cylinder does at the same level.
+CURVE_TOLERANCE = 1.5
+
 COLLIDER_LEVEL = LodLevel("collider", "Collider", 12, 0.04)
 
 
-def lod_shape(profile, segments):
-    """Profile outline with `segments` points (rectangles keep their 4 corners)."""
+def lod_shape(profile, segments, tolerance=0.0):
+    """Profile outline with `segments` points. Rectangles keep their 4 corners;
+    free-form curves keep the points they need to stay within `tolerance`."""
+    if profile.kind == "free":
+        return simplify_outline(profile.shape, CURVE_TOLERANCE * tolerance)
     if profile.kind != "circle":
         return profile.shape
     radius = float(np.linalg.norm(profile.shape, axis=1).max())
@@ -52,7 +60,7 @@ def simplify_slices(result, tolerance):
     n = len(result.centers)
     if tolerance <= 0 or n <= 2:
         return np.arange(n)
-    feats = np.concatenate([result.centers, result.radii()[:, None]], axis=1)
+    feats = np.concatenate([result.centers, result.sizes()], axis=1)
     size = max(float(np.ptp(result.centers, axis=0).max()), 2.0 * float(result.radii().max()), 1e-9)
     tol = tolerance * size
     keep = {0, n - 1}
@@ -74,14 +82,14 @@ def simplify_slices(result, tolerance):
 
 def lod_args(result, level):
     """shape / slices arguments for mesh.part_mesh at this detail level."""
-    return {"shape": lod_shape(result.profile, level.segments), "slices": simplify_slices(result, level.tolerance)}
+    return {"shape": lod_shape(result.profile, level.segments, level.tolerance), "slices": simplify_slices(result, level.tolerance)}
 
 
 @dataclass
 class Collider:
     name: str
     part: str
-    kind: str  # "box" or "cylinder"
+    kind: str  # "box", "cylinder" or "convex" (a piece of a free-form part)
     center: np.ndarray  # (3,)
     rotation: np.ndarray  # (3, 3); box: columns are its axes; cylinder: column 1 (Y) is its axis
     half_extents: np.ndarray  # box only, along the rotation's columns
@@ -101,6 +109,8 @@ class Collider:
         }
         if self.kind == "box":
             d["half_extents"] = [round(float(x), 6) for x in self.half_extents]
+        elif self.kind == "convex":
+            d["vertices"] = [[round(float(x), 6) for x in v] for v in self.vertices]
         else:
             d["radius"] = round(float(self.radius), 6)
             d["height"] = round(float(self.height), 6)
@@ -139,6 +149,13 @@ def _box(name, part, pts, x_dir, y_dir):
     return Collider(name, part, "box", center, rot, half, 0.0, 0.0, hull.vertices, hull.faces)
 
 
+def _convex(name, part, pts):
+    """Convex collider around pts, for shapes that no box or cylinder fits."""
+    hull = trimesh.convex.convex_hull(pts)
+    return Collider(name, part, "convex", hull.vertices.mean(axis=0), np.eye(3), np.zeros(3), 0.0, 0.0,
+                    hull.vertices, hull.faces)
+
+
 def _slab(name, part, kind, rings):
     """One collider around consecutive rings: a box (cuboid) or a cylinder."""
     pts = rings.reshape(-1, 3)
@@ -168,7 +185,7 @@ def part_colliders(result, part_name, place=None, level=COLLIDER_LEVEL, hollow=N
     `place` is the same vertex function the part's mesh uses (3D edits),
     so moved or scaled parts keep matching colliders.
     """
-    shape = lod_shape(result.profile, level.segments)
+    shape = lod_shape(result.profile, level.segments, level.tolerance)
     idx = simplify_slices(result, level.tolerance)
     layout = hollow_layout(result, idx, *hollow) if hollow else None
     if layout is not None:
@@ -179,6 +196,11 @@ def part_colliders(result, part_name, place=None, level=COLLIDER_LEVEL, hollow=N
         return r if place is None else place(r.reshape(-1, 3)).reshape(r.shape)
 
     rings = placed(rings)
+    if result.kind == "free":
+        inner = None
+        if layout is not None:
+            inner = placed(result.rings(inset_shape(shape, "free", hollow[0], result.profile.shape), idx[: floor + 1]))
+        return _free_colliders(part_name, shape, rings, inner)
     if layout is None:
         return [
             _slab(f"{part_name}_col{s}", part_name, result.kind, rings[s : s + 2])
@@ -196,3 +218,14 @@ def part_colliders(result, part_name, place=None, level=COLLIDER_LEVEL, hollow=N
                             inner[s][j], inner[s][jn], inner[s + 1][j], inner[s + 1][jn]])
             out.append(_box(f"{part_name}_col{len(out)}", part_name, pts, rings[s][jn] - rings[s][j], axis_vec))
     return out
+
+
+def _free_colliders(part_name, shape, rings, inner=None):
+    """Convex pieces of a free-form part. With `inner` (the rings of the
+    inside, open end first) it gets thin wall pieces and a solid floor."""
+    walls = 0 if inner is None else len(inner) - 1
+    sets = [rings[s : s + 2][:, piece] for s in range(walls, len(rings) - 1) for piece in convex_pieces(shape)]
+    k = len(shape)
+    for s in range(walls):
+        sets += [np.stack([r[s : s + 2][:, [j, (j + 1) % k]] for r in (rings, inner)]) for j in range(k)]
+    return [_convex(f"{part_name}_col{i}", part_name, pts.reshape(-1, 3)) for i, pts in enumerate(sets)]

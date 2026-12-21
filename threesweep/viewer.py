@@ -70,7 +70,7 @@ def run(parts, image_bgr=None, out_path=None, screenshot=None):
     editable = [EditablePart(p) for p in parts]
     meshes = []
     for e in editable:
-        m = ps.register_surface_mesh(e.part.name, e.vertices(), e.part.faces, smooth_shade=e.part.kind == "circle")
+        m = ps.register_surface_mesh(e.part.name, e.vertices(), e.part.faces, smooth_shade=e.part.kind != "rect")
         _add_texture(m, e.part, texture_rgb)
         meshes.append(m)
 

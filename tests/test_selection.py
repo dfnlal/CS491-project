@@ -126,7 +126,9 @@ def test_nothing_changes_until_accepted(window, qapp):
     assert window.model.edge_map.mask is not None and not window.canvas.selecting
     assert not window.canvas.grab().isNull()
     window.clear_selection()
-    assert window.model.mask is None and window.model.edge_map.mask is None
+    # Back to the photo's own outline (its background is plain), not the selection.
+    assert window.model.mask is None
+    assert np.array_equal(window.model.edge_map.mask, EdgeMap(window.model.image).mask)
 
 
 def test_negative_clicks_and_late_results(window, qapp):

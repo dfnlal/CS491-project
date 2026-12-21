@@ -1,11 +1,13 @@
-numpy
-scipy
-opencv-python
-onnxruntime
-trimesh
-pillow
-PyQt6
-pyqtgraph
-PyOpenGL
-polyscope
-pytest
+# Versions the tests were last run with. After changing one, run: python -m pytest
+numpy==2.4.6
+scipy==1.17.1
+opencv-python==5.1.0.95
+onnxruntime==1.32.0
+trimesh==5.2.5
+manifold3d==4.0.0
+pillow==13.0.0
+PyQt6==6.12.1
+pyqtgraph==0.14.0
+PyOpenGL==4.0.0
+polyscope==2.6.1
+pytest==9.2.0

@@ -18,21 +18,29 @@ def parts_silhouette(results, shape):
     out = np.zeros(shape, np.uint8)
     for result in results:
         rings = np.rint(projected_outline(result)).astype(np.int32)
+        if result.kind == "free":  # may be concave, so its hull would include background
+            for a, b in zip(rings[:-1], rings[1:]):
+                for quad in np.stack([a, np.roll(a, -1, axis=0), np.roll(b, -1, axis=0), b], axis=1):
+                    cv2.fillConvexPoly(out, cv2.convexHull(quad), 1)
+            cv2.fillPoly(out, [rings[0]], 1)
+            cv2.fillPoly(out, [rings[-1]], 1)
+            continue
         for a, b in zip(rings[:-1], rings[1:]):
             cv2.fillConvexPoly(out, cv2.convexHull(np.vstack([a, b])), 1)
     return out > 0
 
 
-def filled_texture(image_bgr, results, object_mask=None, band=15, shrink=3):
+def filled_texture(image_bgr, results, object_mask=None, band=15, shrink=3, silhouette=None):
     """The photo with the background near the parts painted over.
 
     With an accepted object selection, that outline says what is object;
     without one, the parts' own outline does. Either is pulled in by
     `shrink` pixels so that the mixed pixels along it are repainted too.
+    silhouette: the parts' outline in this photo, if it is not the front one.
     """
     if not results:
         return image_bgr
-    sil = parts_silhouette(results, image_bgr.shape[:2]).astype(np.uint8)
+    sil = (parts_silhouette(results, image_bgr.shape[:2]) if silhouette is None else silhouette).astype(np.uint8)
     kernel = np.ones((2 * shrink + 1,) * 2, np.uint8)
     if object_mask is not None:
         keep = (cv2.erode(object_mask.astype(np.uint8), kernel) > 0) & (sil > 0)
