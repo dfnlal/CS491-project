@@ -29,9 +29,42 @@ Testler:
 python -m pytest
 ```
 
+## Pencere
+
+Her şey tek pencerede durur:
+
+- **Üstte:** dosya düğmeleri, **One photo** / **Several photos** seçimi, geri al / yinele, 3D ve dışa aktarma.
+- **Solda:** ne çizeceğin (**Shape**) ve nasıl çizileceği (**Options**), altında AI yardımcıları ve kenar ayarları.
+- **Ortada:** fotoğraf. Üstündeki şerit kaçıncı adımda olduğunu ve ne yapman gerektiğini yazar. 3D açılınca fotoğrafın
+  yanında durur; parça eklendikçe kendiliğinden yenilenir.
+- **Sağda:** parçaların listesi. Bir parçayı listeden ya da fotoğrafta / 3D'de tıklayarak seç: soldaki seçenekler, 3D
+  düzenleme ve `Delete` tuşu o parçaya uygulanır. `Esc` seçimi kaldırır.
+- **Altta:** o anda işe yarayan tuşlar.
+
+### Klavye kısayolları
+
+Tam liste programda `?` ya da `F1` ile açılır. Mac'te `Ctrl` yerine `⌘` kullanılır; `Backspace`, üstünde ⌫ olan tuştur.
+
+| Tuş | Ne yapar |
+|---|---|
+| `1`–`5` | Çizilecek şekli seçer (**Several photos** sayfasında adımı) |
+| `Shift` (basılı) | Tararken ekseni düz tutar; ilk çizgiyi yatay, dikey ya da 45° yapar |
+| `Backspace` | Son noktayı ya da çizgiyi geri alır. Yarım çizim yoksa seçili parçayı, seçili parça da yoksa son parçayı siler |
+| `Backspace` (1 saniye basılı) | Bütün parçaları siler; çizim yarımsa yalnızca onu iptal eder. Önce bir çubuk dolar, erken bırakırsan durur |
+| `Delete` | Seçili parçayı siler |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Geri alır / yineler: çizim, silme, seçenekler, 3D düzenlemeler, ortak noktalar |
+| `Esc` | Çizimi iptal eder, sonra seçimi kaldırır |
+| `Enter` | Dış hattı kapatır, öneriyi kabul eder ya da sonraki ortak noktaya geçer |
+| `S` `X` `C` `E` | Size along the axis, Flip depth, Flat curves, Show edges |
+| `↑` `↓` | Önceki / sonraki parça |
+| `Space` (basılı) + sürükle | Fotoğrafı kaydırır |
+| `+` `-` `F` | Yakınlaştırır, uzaklaştırır, pencereye sığdırır |
+| `Ctrl+1` … `Ctrl+4` | Tek fotoğraf, çok fotoğraf, 3D yanda, 3D tam genişlikte |
+| `Ctrl+O` `Ctrl+S` `Ctrl+E` | Fotoğraf açar, kaydeder, dışa aktarır |
+
 ## Kullanım: bir parçayı modellemek
 
-Araç çubuğundan **Cylinder** (silindir) ya da **Cuboid** (kutu) seç, sonra:
+Soldan **Cylinder** (silindir) ya da **Cuboid** (kutu) seç, sonra:
 
 1. **Basılı tutup sürükle:** ilk profil çizgisi.
    - Silindir: parçanın bir ucundaki genişliği (elipsin büyük ekseni).
@@ -53,15 +86,15 @@ Model ayrıca otomatik olarak dik duracak şekilde döndürülür. Fotoğraf gen
 `Esc` çizimi iptal eder, `Ctrl+Z` son parçayı siler. Fare tekerleği yakınlaştırır,
 sağ ya da orta tuşla sürükleyince görüntü kayar.
 
-Araç çubuğundaki seçenekler (makaledeki kısıtlar):
+Soldaki seçenekler (makaledeki kısıtlar). Seçili parça yokken bundan sonra çizilecek parçalar, seçiliyken o parça içindir:
 
 | Seçenek | Ne yapar |
 |---|---|
-| Straight axis | Ekseni başlangıçtan bitişe düz çizgi yapar |
-| Size along axis: Constant / Linear | Kesitin boyutunu sabit ya da doğrusal değişen tutar. Kenarlar zayıfsa çok işe yarar |
+| Straight axis | Ekseni başlangıçtan bitişe düz çizgi yapar. Tek bir parça için tararken `Shift` basılı tutmak yeter |
+| Size along the axis: Constant / Linear | Kesitin boyutunu sabit ya da doğrusal değişen tutar. Kenarlar zayıfsa çok işe yarar |
 | Flat curves | Eğri silindirleri (ör. kupa kulpu) fotoğraf düzlemine paralel kabul eder. Makalenin varsayımı, varsayılan olarak açık |
 | Flip depth | Parça kameraya doğru değil de ters yöne eğik çıktıysa diğer çözümü seçer |
-| Show edges / Edge sensitivity | Bulunan kenarları gösterir, hassasiyeti ayarlar |
+| Show edges / Sensitivity | Bulunan kenarları gösterir, hassasiyeti ayarlar |
 
 ### Nesne seçimi (AI)
 
@@ -95,18 +128,18 @@ Doku fotoğraftan alınır. Parçaların kenarındaki ve görünmeyen yüzlerind
 çoğu zaman nesnenin hemen dışına, masaya ya da duvara denk gelir. Bunu önlemek için parçaların
 çevresinde nesneye ait olmayan pikseller, nesnenin kendi renkleriyle yeniden boyanır. Nesne
 seçimi (AI) kabul edildiyse nesnenin ne olduğunu o sınır belirler, yoksa parçaların kendi sınırı.
-**View > Fill background in texture** ile kapatılırsa fotoğrafın orijinal hali kullanılır.
+Sağdaki **Texture > Fill background in texture** ile kapatılırsa fotoğrafın orijinal hali kullanılır.
 Seçim proje dosyasına kaydedilir.
 
 Parçanın arka yüzü fotoğrafta görünmez; her dilimin arka yarısı aynı dilimin ön yarısından renk
 alır, böylece eğik parçalarda da desen ve yazılar aynı yükseklikte kalır. Varsayılan olarak ön yüz
-arkada tekrarlanır ve yazılar düz okunur; **View > Mirror texture on the back** ile makaledeki
-gibi aynalanır (yanlarda dikiş görünmez, yazılar ters okunur). 3D pencere dokuyu piksel piksel
+arkada tekrarlanır ve yazılar düz okunur; **Texture > Mirror texture on the back** ile makaledeki
+gibi aynalanır (yanlarda dikiş görünmez, yazılar ters okunur). 3D görünüm dokuyu piksel piksel
 çizer, bu yüzden yazılar fotoğraftaki kadar nettir.
 
 ### Serbest kesitler
 
-Kesiti daire ya da dikdörtgen olmayan parçalar için **Primitive: Free-form** seçilir. Açılan
+Kesiti daire ya da dikdörtgen olmayan parçalar için **Free-form** seçilir. Açılan
 pencerede kesit, kontrol noktalarından geçen kapalı bir eğri (B-spline) olarak çizilir:
 noktalar sürüklenir, eğriye çift tıklayınca nokta eklenir, noktaya sağ tıklayınca silinir.
 **Mirror across the dashed line** açıkken sağ yarı sol yarıyı izler. Kendini kesen bir eğri kabul edilmez.
@@ -122,21 +155,21 @@ duvar, iç boşluk bölünmeyecek kadar inceltilir.
 Üç çizgiyle çizilemeyen parçalar, dış hattı fotoğrafın üstünde köşe köşe tıklanarak oluşturulur.
 İlk noktaya tıklamak ya da `Enter` hattı kapatır, `Backspace` son noktayı siler, `Esc` iptal eder.
 
-- **Outline: flat** kameraya bakan yassı parçalar içindir (ör. roketin ayağı). Kalınlık fotoğraftan
+- **Flat outline** kameraya bakan yassı parçalar içindir (ör. roketin ayağı). Kalınlık fotoğraftan
   bilinemediği için ince başlar, 3D görünümde **Scale Z** ile ayarlanır.
-- **Outline: round** yandan görünen yuvarlak parçalar içindir (ör. roketin gövdesi). Hat, simetri
+- **Round outline** yandan görünen yuvarlak parçalar içindir (ör. roketin gövdesi). Hat, simetri
   ekseni etrafında döndürülür. Yüzeydeki çizimler (pencere, gölge) genişliği bozmaz.
 
 ### Birden çok fotoğraf (isteğe bağlı)
 
 Tek fotoğrafta derinlik görünmez. Cismin önden ve en az bir yandan fotoğrafı varsa derinlik
-tahmin edilmez, ölçülür. Ana pencerede **ön** fotoğrafı aç, sonra **Multiple photos...** düğmesine bas.
+tahmin edilmez, ölçülür. **Ön** fotoğrafı aç, sonra üstteki **Several photos**'a bas (`Ctrl+2`). Fotoğrafları boş yerlere tıklayarak ya da sürükleyip bırakarak ekle.
 Denemek için: `python main.py samples/multiview/rocket_front.png`, ardından aynı klasördeki diğer üçünü ekle.
 
-Fotoğraflar iki şekilde kullanılır: ana pencerede üç çizgiyle taranmış bir modeli **iyileştirmek** ya da
+Fotoğraflar iki şekilde kullanılır: **One photo** sayfasında üç çizgiyle taranmış bir modeli **iyileştirmek** ya da
 parçaları doğrudan fotoğrafların üstünde taramak için. İkisi aynı modelde birlikte de olur.
 
-**1. Mark common points.** Aynı noktayı fotoğraflarda tek tek işaretle, `Enter` ile sonraki noktaya geç. Fotoğrafları
+**1. Mark points.** Aynı noktayı fotoğraflarda tek tek işaretle, `Enter` ile sonraki noktaya geç. Fotoğrafları
 hizalamaya **komşu iki fotoğraf için 2 nokta** (ör. ortak kenarın üst ve alt köşesi) yeter; dört fotoğrafta 6–8 nokta eder.
 Kesikli çizgi, noktanın diğer fotoğrafta hangi yükseklikte olması gerektiğini gösterir. Birbirini tutmayan
 işaretler kırmızı olur; işareti sürükleyerek düzelt. Düğme gibi çıkıntıların üstüne de birer nokta koymak yerlerini kesinleştirir.
@@ -151,25 +184,25 @@ işaretler kırmızı olur; işareti sürükleyerek düzelt. Düğme gibi çık�
 
 Sonra parçayı tara: **başka bir yandan çekilmiş** fotoğrafta parçanın bir ucundan öbür ucuna sürükle (ör. tabanı önden,
 uzunluğu yandan). Taban parçanın yukarıdan eğik görünen üst yüzüyse, aynı fotoğrafta aşağı doğru sürükle. Tarama bütün
-fotoğraflarda aynı anda görünür. **Follow the edges along the sweep** açıksa kalınlık, sürüklediğin fotoğraftaki kenarları izler.
+fotoğraflarda aynı anda görünür. **Follow the edges** açıksa kalınlık, sürüklediğin fotoğraftaki kenarları izler.
 
-**3. Fit and correct parts.** **Fit all parts**, taranmış parçaların kenarlarını diğer fotoğraflarda arar; derinlikleri ve her
+**3. Fit and correct.** **Fit all parts**, taranmış parçaların kenarlarını diğer fotoğraflarda arar; derinlikleri ve her
 yüzün dokusu buradan gelir. Net kenar bulunamayan yerler yazıyla bildirilir. Elle düzeltmek için parçayı fotoğrafta tıkla, sonra:
 
 - beyaz noktayı ya da iki nokta arasındaki çizgiyi sürükle (arka plana taşan kenarı içeri çekmek gibi),
-- çizgiye çift tıklayarak nokta ekle, `Delete` ile son dokunduğunu sil, `Ctrl+Z` ile geri al.
+- çizgiye çift tıklayarak nokta ekle, `Backspace` ile son dokunduğunu sil, `Ctrl+Z` ile geri al.
 
 Şekli, parçanın tarandığı fotoğraf ve ona dik olanlardan ilki belirler. Karşıdan çekilmiş fotoğraftaki çizgi yalnızca dokunun yerini ayarlar.
 
-**Yalnızca noktalarla çalışmak** isteyenler için iki yol daha vardır; daha çok nokta isterler:
+**Yalnızca noktalarla çalışmak** isteyenler için iki yol daha vardır (**Only with common points** başlığı altında); daha çok nokta isterler:
 
-- **Body from two outlines:** Parçanın dış hattını önden (ya da arkadan) ve bir yandan çiz, kesitini
+- **Two outlines:** Parçanın dış hattını önden (ya da arkadan) ve bir yandan çiz, kesitini
   seç (**Round** / **Rectangular**), `Enter`'a bas.
-- **Flat part from points:** Kanat gibi yassı parçaların köşelerini ortak noktalardan sırayla seç, `Enter`'a bas.
+- **Flat part:** Kanat gibi yassı parçaların köşelerini ortak noktalardan sırayla seç, `Enter`'a bas.
 
 **Ortak noktalar her zaman kullanılır.** Fotoğraflar, işaretler aynı 3D noktada buluşacak şekilde hizalanır ve
-gerekiyorsa hafifçe bükülür. Ana pencerede tek fotoğraftan çizilen parçalar da derinliklerini üzerlerindeki ortak
-noktalardan alır; düz parçalar (**Outline: flat**) ayrıca kalınlıklarını da. Üzerinde ortak nokta olmayan parçalar turuncu
+gerekiyorsa hafifçe bükülür. Tek fotoğraftan çizilen parçalar da derinliklerini üzerlerindeki ortak
+noktalardan alır; düz parçalar (**Flat outline**) ayrıca kalınlıklarını da. Üzerinde ortak nokta olmayan parçalar turuncu
 çizilir: onların derinliği tahmindir. Bir gövdenin en yakın ve en uzak kenarı işaretliyse tek dış hat yeter.
 
 "Right", öndeki fotoğrafa bakanın sağ tarafından çekilen fotoğraftır. Ön ve arka birlikte derinlik vermez;
@@ -179,20 +212,20 @@ fotoğraf önce ortalanır, **Fit** ile parçaların kenarlarına göre yerine o
 
 **Doku:** Her yüzey rengini, onu en karşıdan gören ve önünde başka parça olmayan fotoğraftan alır. Fotoğrafı olmayan
 yüz karşı tarafın görüntüsünü kopyalar; üst ve alt yüzler ön fotoğrafı kullanır. Cismin kenarına taşan arka plan
-renk farkından bulunup boyanır. Bunu kapatmak için **View > Fill background in texture** seçeneğini kaldır.
+renk farkından bulunup boyanır. Bunu kapatmak için **Texture > Fill background in texture** seçeneğini kaldır.
 
 ### 3D görünüm ve düzenleme
 
-**Show 3D** (`Ctrl+3`) modeli ayrı bir pencerede gösterir. Listeden bir parça seçip
+**Show 3D** (`Ctrl+3`) modeli fotoğrafın yanında, `Ctrl+4` tam genişlikte gösterir. Listeden ya da modele tıklayarak bir parça seçip
 taşıyabilir, döndürebilir ya da ölçekleyebilirsin. Diğer parçalar değişmez; örneğin
 masa tablasını büyütünce bacaklar olduğu gibi kalır. Seçili parçanın ekseni sarı çizilir.
 Doku, parçanın fotoğraftaki yerinden alındığı için düzenlemeden sonra da parçanın üstünde kalır.
 
-**İçi boş parçalar:** Parçayı seçip **Hollow** kutusunu işaretlersen parçanın bir ucu açılır ve
+**İçi boş parçalar:** Parçayı seçip **Hollow, like a cup** kutusunu işaretlersen parçanın bir ucu açılır ve
 içi boşaltılır. Bardak, kupa ve vazo gibi nesneler için kullanılır.
 - **Wall thickness:** duvar kalınlığı, parçanın yarıçapının yüzdesi olarak (%3–%80). Taban da
   aynı kalınlıkta olur ve kapalı kalır.
-- **Open end:** hangi ucun açık olacağı. *Profile end*, profili çizdiğin uçtur (kupada genelde üst).
+- **Open at:** hangi ucun açık olacağı. *First end*, profili çizdiğin uçtur (kupada genelde üst).
 
 Collider'lar da buna uyar: bir taban ve etrafında ince duvar parçaları oluşur, böylece oyunda
 kupanın içine bir şey konabilir.
@@ -215,7 +248,8 @@ Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
 
 ### Kaydetme ve dışa aktarma
 
-- **File > Save project** (`.json`): çizgileri ve düzenlemeleri saklar, sonra açıp devam edebilirsin.
+- **Save** (`.json`, `Ctrl+S`): çizgileri ve düzenlemeleri saklar, sonra açıp devam edebilirsin. Adını yalnızca ilk seferde
+  sorar, sonra aynı dosyaya yazar; başka bir ad için **File > Save project as...**
 - **Export** (`.glb` ya da `.obj`): Godot, Unity ve Blender için. Her parça dosyada ayrı bir
   nesne olarak kalır. Model Y yukarı olacak şekilde, 1×1×1 kutuya sığacak boyutta ve
   zemine (Y = 0) oturmuş olarak kaydedilir. Fotoğraf doku olarak eklenir.
@@ -231,8 +265,8 @@ Yapay zekanın ürettiği tek parça bir mesh'ten bunları elde etmek zor:
       parçaların köşeleri) yazılır. Unity gibi motorlarda
       collider'ları bir script ile eklemek için.
 
-Kaydedilmemiş parça varken yeni fotoğraf ya da proje açmak, bütün parçaları silmek veya pencereyi
-kapatmak isteyince program önce sorar. Bozuk bir dosya ya da dolu bir disk açık olan işi bozmaz.
+Kaydedilmemiş parça varken yeni fotoğraf ya da proje açmak veya pencereyi kapatmak isteyince program
+önce sorar. Silinen parçalar `Ctrl+Z` ile geri gelir. Bozuk bir dosya ya da dolu bir disk açık olan işi bozmaz.
 Kaydetme yarıda kalırsa eski proje dosyası olduğu gibi durur.
 
 ## Kod yapısı
@@ -251,8 +285,14 @@ Kaydetme yarıda kalırsa eski proje dosyası olduğu gibi durur.
 | `threesweep/basesweep.py` | Herhangi bir fotoğrafta seçilen tabanı başka bir fotoğrafta tarama | Bizim eklememiz |
 | `threesweep/shapes.py` | Taban seçimi: üç noktalı daire, köşeler, serbest çizim, otomatik | Bizim eklememiz |
 | `threesweep/atlas.py` | Birden çok fotoğraftan doku: her yüzey kendi fotoğrafından | Bizim eklememiz |
-| `threesweep/multiview_window.py` | Dört fotoğraflı pencere (PyQt6) | – |
-| `threesweep/multiview_tools.py` | O penceredeki tarama ve düzeltme araçları (PyQt6) | – |
+| `threesweep/multiview_window.py` | Dört fotoğraflı sayfa (PyQt6) | – |
+| `threesweep/multiview_tools.py` | O sayfadaki tarama ve düzeltme araçları (PyQt6) | – |
+| `threesweep/workspace.py` | Pencerenin yerleşimi: sol ve sağ sütun, fotoğraf sayfaları, 3D | – |
+| `threesweep/widgets.py` | Arayüzün ortak parçaları: listeler, başlıklar, adım şeridi (PyQt6) | – |
+| `threesweep/theme.py` | Renkler, yazılar, simgeler | – |
+| `threesweep/shortcuts.py` | Klavye kısayolları ve listesi | – |
+| `threesweep/history.py` | Geri alma ve yineleme | – |
+| `threesweep/picking.py` | Farenin altındaki parçayı bulma (fotoğrafta ve 3D'de) | – |
 | `threesweep/section_editor.py` | Serbest kesit düzenleyicisi (PyQt6) | – |
 | `threesweep/union.py` | Dışa aktarırken parçaları tek kapalı mesh'te birleştirme (Manifold) | Bizim eklememiz |
 | `threesweep/files.py` | Güvenli kaydetme, kaydedilmemiş değişikliği bulma | – |
@@ -263,7 +303,7 @@ Kaydetme yarıda kalırsa eski proje dosyası olduğu gibi durur.
 | `threesweep/depth.py` | Derinlik önerisi (Depth Anything V2 Small, ONNX Runtime) | – |
 | `threesweep/texture.py` | Dokuda arka planı nesnenin renkleriyle doldurma | – |
 | `threesweep/export.py` | GLB / OBJ dışa aktarma | – |
-| `threesweep/app.py` | Çizim arayüzü (PyQt6) | – |
+| `threesweep/app.py` | Ana pencere ve tek fotoğrafta çizim (PyQt6) | – |
 | `threesweep/view3d.py` | Uygulama içindeki 3D görünüm ve parça düzenleme (pyqtgraph) | – |
 | `threesweep/viewer.py` | Alternatif 3D görüntüleyici (Polyscope) | – |
 | `threesweep/synthetic.py` | Gerçek boyutu bilinen yapay test fotoğrafları | – |

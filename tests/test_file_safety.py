@@ -141,10 +141,17 @@ def test_cancel_keeps_everything(win, asked, monkeypatch, tmp_path):
     choose_file(monkeypatch, tmp_path / "photo.png")
     win.open_image()
     win.open_project()
-    win.clear_parts()
     win.show()
     assert not win.close()
-    assert win.isVisible() and len(win.model.results) == 1 and len(asked) == 4
+    assert win.isVisible() and len(win.model.results) == 1 and len(asked) == 3
+
+
+def test_deleting_all_parts_needs_no_question_because_undo_brings_them_back(win, asked):
+    win.parts_changed()
+    win.clear_parts()
+    assert not win.model.results and not asked
+    win.undo_part()
+    assert len(win.model.results) == 1
 
 
 def test_discard_goes_on(win, asked, monkeypatch, tmp_path):
@@ -152,15 +159,15 @@ def test_discard_goes_on(win, asked, monkeypatch, tmp_path):
     choose_file(monkeypatch, tmp_path / "photo.png")
     win.open_image()
     assert not win.model.results and len(asked) == 1
-    win.clear_parts()  # nothing left to lose: no question
+    win.open_image()  # nothing left to lose: no question
     assert len(asked) == 1
 
 
 def test_save_then_go_on(win, asked, monkeypatch, tmp_path):
     asked.answer = "save"
     choose_file(monkeypatch, tmp_path / "p.json")
+    assert win.may_discard_parts("?") and not win.has_unsaved_parts()
     win.clear_parts()
-    assert not win.model.results
     win.load_project(str(tmp_path / "p.json"))
     assert len(win.model.results) == 1
 

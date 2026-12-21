@@ -1,28 +1,27 @@
 """3D view and part editor inside the app (pyqtgraph + OpenGL).
 
-Pick a part in the list and move, rotate or scale it; the other parts
-stay as they are. Edits are stored in the model, so Export and Save
-project include them.
+Choose a part, by a click on it or in the list, and move, rotate or scale
+it; the other parts stay as they are. Edits are stored in the model, so
+Export and Save project include them.
 
 Drag with the left mouse button to orbit, the wheel zooms, middle drag
 (or Ctrl + left drag) pans.
 """
 
 import numpy as np
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QEvent, Qt, QTimer
 from PyQt6.QtGui import QVector3D
 from PyQt6.QtWidgets import (
-    QCheckBox,
     QComboBox,
-    QDoubleSpinBox,
+    QFrame,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
-    QListWidget,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSlider,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -38,8 +37,12 @@ ON_TOP = {
 }
 
 from .gameready import LOD_LEVELS
+from .picking import mesh_at
 from .section_editor import edit_section
 from .texmesh import PhotoTexture, TexturedMesh
+from .theme import BACK, icon
+from .widgets import Check, NumberField, Section, leave_keys_to_the_photo, note, segments
+from .workspace import FULL
 
 
 # Light from the front, above and to the right (pyqtgraph space, Z up,
@@ -54,12 +57,12 @@ def to_display(vertices, origin):
 
 
 class View3D(QWidget):
-    def __init__(self, model, export_callback=None):
+    """The 3D model, shown next to the photo. `panel` holds the editor of the chosen part."""
+
+    def __init__(self, model, window):
         super().__init__()
-        self.setWindowTitle("3-Sweep - 3D view")
-        self.resize(1100, 720)
-        self.model = model
-        self.export_callback = export_callback
+        self.model, self.win = model, window
+        self.row = None  # the chosen part
         self.items = []
         self.collider_items = []
         self.lod = 0
@@ -68,102 +71,143 @@ class View3D(QWidget):
         self.photo = PhotoTexture()
 
         self.view = gl.GLViewWidget()
-        self.view.setBackgroundColor("#1e1e1e")
+        self.view.setBackgroundColor(BACK)
+        self.view.setMinimumWidth(260)
+        self.view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.view.installEventFilter(self)
+        self._pressed = None
         self.grid = gl.GLGridItem()
         self.grid.setColor((255, 255, 255, 40))
         self.view.addItem(self.grid)
 
-        self.part_list = QListWidget()
-        self.part_list.currentRowChanged.connect(self.select_part)
+        bar = QFrame()
+        bar.setObjectName("bar")
+        line = QHBoxLayout(bar)
+        line.setContentsMargins(12, 6, 8, 6)
+        self.hint = note("3D model")
+        self.hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        line.addWidget(self.hint, 1)
+        self.wide_button = self._button("wide", "Full width", window.toggle_full_3d)
+        self.wide_button.setCheckable(True)
+        for button in (self._button("camera", "As in the photo", self.reset_camera), self.wide_button,
+                       self._button("close", "Hide 3D", window.toggle_3d)):
+            line.addWidget(button)
+        bar.setFixedHeight(50)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(bar)
+        layout.addWidget(self.view, 1)
 
         self.spins = {}
-        edit_box = QGroupBox("Selected part")
-        grid = QGridLayout(edit_box)
+        self.edit_box = Section("Move, rotate, scale")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(5)
         for col, axis in enumerate("XYZ"):
-            grid.addWidget(QLabel(axis), 0, col + 1, alignment=Qt.AlignmentFlag.AlignCenter)
-        for row, (key, label, lo, hi, step) in enumerate(
+            grid.addWidget(note(axis), 0, col + 1, alignment=Qt.AlignmentFlag.AlignCenter)
+        for row, (key, label, lo, hi, step, digits) in enumerate(
             (
-                ("translate", "Move", -1e4, 1e4, 5.0),
-                ("rotate", "Rotate", -180.0, 180.0, 5.0),
-                ("scale", "Scale", 0.05, 20.0, 0.05),
+                ("translate", "Move", -1e4, 1e4, 5.0, 1),
+                ("rotate", "Rotate", -180.0, 180.0, 5.0, 1),
+                ("scale", "Scale", 0.05, 20.0, 0.05, 2),
             ),
             start=1,
         ):
             grid.addWidget(QLabel(label), row, 0)
             for col in range(3):
-                spin = QDoubleSpinBox()
+                spin = NumberField()
                 spin.setRange(lo, hi)
                 spin.setSingleStep(step)
-                spin.setDecimals(2)
+                spin.setDecimals(digits)
+                spin.setButtonSymbols(NumberField.ButtonSymbols.NoButtons)
+                spin.setToolTip("Click, then type a number or turn the wheel.")
+                spin.setMinimumWidth(40)
                 spin.setKeyboardTracking(False)
                 spin.valueChanged.connect(lambda value, k=key, c=col: self.edit(k, c, value))
                 grid.addWidget(spin, row, col + 1)
                 self.spins[(key, col)] = spin
-        reset = QPushButton("Reset part")
+        self.edit_box.addLayout(grid)
+        reset = QPushButton("Reset")
+        reset.setToolTip("Puts the part back where the photo shows it.")
         reset.clicked.connect(self.reset_part)
-        grid.addWidget(reset, 4, 0, 1, 4)
+        self.edit_box.addWidget(reset)
 
         # hollow: open one end and leave walls and a floor of chosen thickness
-        self.hollow_box = QCheckBox("Hollow (e.g. inside of a cup)")
+        self.hollow_section = Section("Inside")
+        self.hollow_box = Check("Hollow, like a cup")
         self.hollow_box.toggled.connect(self.set_hollow)
-        grid.addWidget(self.hollow_box, 5, 0, 1, 4)
-        self.wall_label = QLabel()
-        grid.addWidget(self.wall_label, 6, 0, 1, 2)
+        self.hollow_section.addWidget(self.hollow_box)
+        self.wall_label = note()
+        self.hollow_section.addWidget(self.wall_label)
         self.wall_slider = QSlider(Qt.Orientation.Horizontal)
         self.wall_slider.setRange(3, 80)
         self.wall_slider.setToolTip("Wall and floor thickness, as a percentage of the part's radius")
         self.wall_slider.valueChanged.connect(self.set_wall)
-        grid.addWidget(self.wall_slider, 6, 2, 1, 2)
-        grid.addWidget(QLabel("Open end"), 7, 0, 1, 2)
-        self.open_box = QComboBox()
-        self.open_box.addItems(["Profile end", "Other end"])
-        self.open_box.setToolTip("Profile end: the end where you drew the first two strokes.")
+        self.hollow_section.addWidget(self.wall_slider)
+        self.open_label = note("Open at")
+        self.hollow_section.addWidget(self.open_label)
+        self.open_box = segments(("First end", "Other end"), ("The end where you drew the first two strokes.",))
         self.open_box.currentIndexChanged.connect(self.set_open_end)
-        grid.addWidget(self.open_box, 7, 2, 1, 2)
+        self.hollow_section.addWidget(self.open_box)
         self.section_button = QPushButton("Edit cross-section...")
-        self.section_button.setToolTip("For free-form parts: change the curve the part was made from.")
+        self.section_button.setToolTip("Change the curve this free-form part was made from.")
         self.section_button.clicked.connect(self.edit_section)
-        grid.addWidget(self.section_button, 8, 0, 1, 4)
+        self.edit_box.addWidget(self.section_button)
 
-        hint = QLabel(
-            "Each part is edited on its own: for example, make a table top\n"
-            "wider without touching the legs.\n\n"
-            "Mouse: left drag orbits, wheel zooms,\nmiddle drag pans."
-        )
-        hint.setStyleSheet("color: #888;")
-        export = QPushButton("Export model (.glb / .obj)...")
-        export.clicked.connect(lambda: self.export_callback and self.export_callback())
-        home = QPushButton("Reset camera")
-        home.clicked.connect(self.reset_camera)
+        self.choose = Section("Edit in 3D")
+        self.choose.addWidget(note("Choose a part in the list or click it in 3D to move, resize or hollow it."))
 
-        game_box = QGroupBox("Game-ready")
-        game = QVBoxLayout(game_box)
+        game = Section("For games", folded=False)
         self.lod_box = QComboBox()
         self.lod_box.currentIndexChanged.connect(self.set_lod)
-        game.addWidget(QLabel("Detail level (LOD)"))
+        game.addWidget(note("Detail level (LOD)"))
         game.addWidget(self.lod_box)
-        self.collider_box = QCheckBox("Show colliders")
+        self.collider_box = Check("Show colliders")
         self.collider_box.toggled.connect(lambda _: self.draw_colliders())
         game.addWidget(self.collider_box)
-        self.collider_label = QLabel()
-        self.collider_label.setStyleSheet("color: #888;")
+        self.collider_label = note()
+        self.collider_label.hide()
         game.addWidget(self.collider_label)
 
-        side = QVBoxLayout()
-        side.addWidget(QLabel("Parts"))
-        side.addWidget(self.part_list, 1)
-        side.addWidget(edit_box)
-        side.addWidget(game_box)
-        side.addWidget(home)
-        side.addWidget(export)
-        side.addWidget(hint)
-        panel = QWidget()
-        panel.setLayout(side)
-        panel.setFixedWidth(330)
+        self.panel = QWidget()
+        side = QVBoxLayout(self.panel)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.setSpacing(0)
+        for section in (self.choose, self.edit_box, self.hollow_section, game):
+            side.addWidget(section)
+        leave_keys_to_the_photo(self.panel)
+        self.select_part(window.selected)
 
-        layout = QHBoxLayout(self)
-        layout.addWidget(self.view, 1)
-        layout.addWidget(panel)
+    def _button(self, name, text, slot):
+        button = QToolButton()
+        button.setIcon(icon(name))
+        button.setToolTip(text)
+        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        button.clicked.connect(lambda: slot())
+        return button
+
+    def show_mode(self, mode):
+        self.wide_button.setChecked(mode == FULL)
+        self.hint.setText("Drag to turn, wheel to zoom, click a part to choose it." if mode == FULL else "3D model")
+
+    def eventFilter(self, watched, event):
+        """A click that does not turn the model chooses the part under it."""
+        if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = event.position()
+            self.win.focus_page()  # out of the number fields
+        elif event.type() == QEvent.Type.MouseButtonRelease and self._pressed is not None:
+            at, start, self._pressed = event.position(), self._pressed, None
+            if (at - start).manhattanLength() < 4:
+                self.win.select_part(self.part_at(at))
+        return False
+
+    def part_at(self, at):
+        size = (self.view.width(), self.view.height())
+        area = (0, 0, *size)
+        matrix = np.array((self.view.projectionMatrix(area, area) * self.view.viewMatrix()).copyDataTo()).reshape(4, 4)
+        meshes = [(to_display(m.vertices, self.origin), m.faces) for m in self.model.part_meshes(1)]
+        return mesh_at(matrix, size, (at.x(), at.y()), meshes)
 
     # --- scene -----------------------------------------------------------
 
@@ -172,7 +216,7 @@ class View3D(QWidget):
             self.view.removeItem(item)
         self.items = []
         if self.model.image is None or not self.model.results:
-            self.part_list.clear()
+            self.select_part(None)
             self.draw_colliders()
             return
         self.photo.set_image(self.model.texture_image()[..., ::-1])
@@ -198,13 +242,7 @@ class View3D(QWidget):
         self.view.addItem(self.axis_line)
         self.items.append(self.axis_line)
 
-        row = self.part_list.currentRow()
-        self.part_list.blockSignals(True)
-        self.part_list.clear()
-        self.part_list.addItems([self.model.part_name(i) for i in range(len(meshes))])
-        self.part_list.blockSignals(False)
-        self.part_list.setCurrentRow(min(max(row, 0), len(meshes) - 1))
-        self.select_part(self.part_list.currentRow())
+        self.select_part(self.row)
         self.draw_colliders()
         if reset_camera:
             self.reset_camera()
@@ -226,8 +264,8 @@ class View3D(QWidget):
         for item in self.collider_items:
             self.view.removeItem(item)
         self.collider_items = []
+        self.collider_label.setVisible(self.collider_box.isChecked() and bool(self.model.results))
         if not self.collider_box.isChecked() or not self.model.results:
-            self.collider_label.setText("")
             return
         colliders = self.model.colliders()
         kinds = [c.kind for c in colliders]
@@ -250,13 +288,26 @@ class View3D(QWidget):
     def reset_camera(self):
         # azimuth -90 puts the camera where the photo was taken from
         self.view.setCameraPosition(
-            pos=QVector3D(0.0, 0.0, self.extent * 0.4), distance=self.extent * 2.2, elevation=20, azimuth=-90
+            pos=QVector3D(0.0, 0.0, self.extent * 0.4), elevation=20, azimuth=-90,
+            distance=1.4 * self.extent * max(1.0, self.view.width() / max(self.view.height(), 1)),
         )
 
+    def reset_camera_soon(self):
+        """For a view that was just shown: it has its size only after the events that wait."""
+        QTimer.singleShot(0, self.reset_camera)
+
     def select_part(self, row):
-        if not (0 <= row < len(self.model.specs)):
+        self.row = row if row is not None and 0 <= row < len(self.model.specs) else None
+        row = self.row
+        self.choose.setVisible(row is None)
+        self.edit_box.setVisible(row is not None)
+        self.hollow_section.setVisible(row is not None)
+        if row is None:
+            if self.items:
+                self.axis_line.setVisible(False)
             return
-        self.show_axis(row)
+        if self.items:
+            self.show_axis(row)
         spec = self.model.specs[row]
         for (key, col), spin in self.spins.items():
             spin.blockSignals(True)
@@ -275,17 +326,17 @@ class View3D(QWidget):
             else:
                 widget.setCurrentIndex(value)
             widget.blockSignals(False)
-        self.section_button.setEnabled(spec.kind == "free")
+        self.section_button.setVisible(spec.kind == "free")
         self.update_hollow_widgets(spec)
 
     def update_hollow_widgets(self, spec):
         self.wall_label.setText(f"Wall thickness: {round(spec.wall * 100)}%")
-        self.wall_slider.setEnabled(spec.hollow)
-        self.open_box.setEnabled(spec.hollow)
+        for widget in (self.wall_label, self.wall_slider, self.open_label, self.open_box):
+            widget.setVisible(spec.hollow)
 
     def _edit_spec(self, **changes):
-        row = self.part_list.currentRow()
-        if not (0 <= row < len(self.model.specs)):
+        row = self.row
+        if row is None:
             return
         spec = self.model.specs[row]
         for key, value in changes.items():
@@ -293,10 +344,11 @@ class View3D(QWidget):
         self.update_hollow_widgets(spec)
         self.update_part(row)
         self.update_lod_labels()
+        self.win.part_edited(tuple(changes))
 
     def edit_section(self):
-        row = self.part_list.currentRow()
-        if not (0 <= row < len(self.model.specs)) or self.model.specs[row].kind != "free":
+        row = self.row
+        if row is None or self.model.specs[row].kind != "free":
             return
         section = edit_section(self, self.model.specs[row].section)
         if section is None:
@@ -306,7 +358,7 @@ class View3D(QWidget):
         except ValueError as err:
             QMessageBox.warning(self, "3-Sweep", f"Cross-section not changed: {err}")
             return
-        self.refresh()
+        self.win.parts_changed()
 
     def set_hollow(self, on):
         self._edit_spec(hollow=bool(on))
@@ -318,18 +370,18 @@ class View3D(QWidget):
         self._edit_spec(open_end="start" if index == 0 else "end")
 
     def edit(self, key, col, value):
-        row = self.part_list.currentRow()
-        if not (0 <= row < len(self.model.specs)):
+        if self.row is None:
             return
-        getattr(self.model.specs[row], key)[col] = float(value)
-        self.update_part(row)
+        getattr(self.model.specs[self.row], key)[col] = float(value)
+        self.update_part(self.row)
+        self.win.part_edited((key, col))
 
     def reset_part(self):
-        row = self.part_list.currentRow()
-        if 0 <= row < len(self.model.specs):
-            self.model.specs[row].reset_edits()
-            self.select_part(row)
-            self.update_part(row)
+        if self.row is not None:
+            self.model.specs[self.row].reset_edits()
+            self.select_part(self.row)
+            self.update_part(self.row)
+            self.win.part_edited("reset")
 
     def update_part(self, row):
         mesh = self.model.part_mesh(row, self.lod)
@@ -340,5 +392,6 @@ class View3D(QWidget):
 
     def show_axis(self, row):
         """Draw the part's axis, moved along with the part's edits."""
+        self.axis_line.setVisible(row == self.row)
         centers = self.model.place(self.model.results[row].centers, row)
         self.axis_line.setData(pos=to_display(centers, self.origin))

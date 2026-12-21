@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QColor, QPen, QPolygonF
-from PyQt6.QtWidgets import QButtonGroup, QCheckBox, QComboBox, QGridLayout, QGroupBox, QPushButton, QRadioButton
+from PyQt6.QtWidgets import QPushButton
 
 from .adjust import drawn_line, editable_outline, fit_part, place_photos, with_outline, without_corrections
 from .basesweep import build_base_sweep, sweep_from_points
@@ -20,11 +20,13 @@ from .model import PartSpec
 from .multiview import change
 from .refine import follow_edges, part_pixels
 from .shapes import base_outline, ellipse_outline, freehand_points, guess_shape
+from .theme import SELECTED, STROKES
+from .widgets import Check, Section, tool_list
 
 GRAB = 9  # screen pixels around a point that can be dragged
 LINE_GRAB = 7  # and around a line
 CLICK = 4  # a shorter drag was a click
-BLUE, WHITE, YELLOW = "#448aff", "#ffffff", "#ffca28"
+BLUE, WHITE, YELLOW = STROKES[2], "#ffffff", SELECTED
 
 
 def pen(color, width=1.5, style=Qt.PenStyle.SolidLine):
@@ -52,7 +54,7 @@ class Tool:
         self.win, self.model = window, window.model
 
     def say(self, text):
-        self.win.status.setText(text)
+        self.win.say(text)
 
     def repaint(self):
         for pane in self.win.panes.values():
@@ -73,36 +75,33 @@ class SweepTool(Tool):
         "auto": "Click in the middle of the shape. If the wrong one is found, use Smaller or Larger, or click elsewhere.",
     }
     SWEEP_STEP = ("The base is ready; its white points can be dragged. Now sweep it: in a photo from another side, drag from "
-                  "one end of the part to the other. If the base is the part's top, drag down along the part. "
-                  "Enter takes both ends from common points on the part. Esc starts over.")
+                  "one end of the part to the other. If the base is the part's top, drag down along the part.")
 
     def __init__(self, window):
         super().__init__(window)
-        self.box = QGroupBox("Base")
-        grid = QGridLayout(self.box)
-        self.kinds = QButtonGroup(self.box)
-        for i, text in enumerate(("3-point circle", "Corners (3+)", "Freehand", "Automatic")):
-            button = QRadioButton(text)
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self.kinds.addButton(button, i)
-            grid.addWidget(button, i // 2, i % 2)
-        self.kinds.button(0).setChecked(True)
-        self.kinds.idClicked.connect(lambda _: (self.reset(), self.win.show_hint()))
+        self.box = Section("Draw the base with")
+        self.kinds = tool_list((
+            ("circle", "3-point circle", "", "Both ends of the diameter, then a third point on the edge."),
+            ("plate", "Corners (3+)", "", "Click the corners one after the other."),
+            ("curve", "Freehand", "", "Draw around the base with the button held down."),
+            ("wand", "Automatic", "", "Click inside the shape. Not reliable on shiny metal and reflections."),
+        ))
+        self.kinds.currentIndexChanged.connect(lambda _: (self.reset(), self.win.show_hint()))
+        self.box.addWidget(self.kinds)
         self.smaller, self.larger = QPushButton("Smaller"), QPushButton("Larger")
         self.smaller.clicked.connect(lambda: self.other_guess(-1))
         self.larger.clicked.connect(lambda: self.other_guess(1))
-        grid.addWidget(self.smaller, 2, 0)
-        grid.addWidget(self.larger, 2, 1)
-        self.follow = QCheckBox("Follow the edges along the sweep")
-        self.follow.setToolTip("On: the part gets thinner and thicker as in the photo it is swept in.\n"
-                               "Off: it keeps the size of its base.")
-        grid.addWidget(self.follow, 3, 0, 1, 2)
-        for widget in (self.smaller, self.larger, self.follow):
-            widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.box.row(self.smaller, self.larger)
+        self.follow = Check("Follow the edges", tip="On: the part gets thinner and thicker as in the photo it is swept in.\n"
+                            "Off: it keeps the size of its base.")
+        self.box.addWidget(self.follow)
         self.reset()
 
     def kind(self):
-        return self.KINDS[self.kinds.checkedId()]
+        return self.KINDS[self.kinds.currentIndex()]
+
+    def busy(self):
+        return bool(self.points or self.base)
 
     def hint(self):
         return self.SWEEP_STEP if self.base else self.STEPS[self.kind()]
@@ -239,10 +238,13 @@ class SweepTool(Tool):
             self.create(sweep)
 
     def backspace(self):
+        """True if there was something to take back."""
+        busy = self.busy()
         if self.points:
             self.points.pop()
         else:
             self.escape()
+        return busy
 
     def escape(self):
         self.reset()
@@ -315,31 +317,29 @@ class SweepTool(Tool):
 class AdjustTool(Tool):
     """Drag the lines of a part until they lie on the object, in any photo."""
 
-    HINT = ("Choose a part (click it in a photo). \"Fit\" looks for its edges in the other photos. By hand: drag a white "
-            "point, or a line between two points to move that whole side. A double click on a line adds a point, "
-            "Delete removes the last one you touched. Ctrl+Z undoes.")
+    HINT = ("Click a part to choose it. \"Fit\" looks for its edges in the other photos. By hand: drag a white point, or the "
+            "line between two points to move that whole side.")
 
     def __init__(self, window):
         super().__init__(window)
-        self.box = QGroupBox("Part")
-        grid = QGridLayout(self.box)
-        self.parts = QComboBox()
-        self.parts.activated.connect(lambda _: self.select(self.parts.currentIndex()))
-        fit, fit_all = QPushButton("Fit this part"), QPushButton("Fit all parts")
-        fit.setToolTip("Finds the part's outline in the other photos and gives the part that depth.")
-        fit.clicked.connect(lambda: self.fit([self.part]))
+        self.box = Section("Fit to the photos")
+        fit_all, fit, clear = QPushButton("Fit all parts"), QPushButton("Fit this part"), QPushButton("Clear its fit")
+        fit_all.setObjectName("primary")
+        fit_all.setToolTip("Finds the outlines of the parts in the other photos. They give the parts their depth and their texture.")
+        fit.setToolTip("The same for the chosen part only.")
         fit_all.clicked.connect(lambda: self.fit(range(len(self.model.specs))))
-        clear, undo = QPushButton("Clear fit"), QPushButton("Undo")
+        fit.clicked.connect(lambda: self.fit([self.part]))
         clear.setToolTip("Removes the outlines that were found or corrected for this part.")
         clear.clicked.connect(self.clear)
-        undo.clicked.connect(self.undo)
-        grid.addWidget(self.parts, 0, 0, 1, 2)
-        for i, button in enumerate((fit, fit_all, clear, undo)):
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            grid.addWidget(button, 1 + i // 2, i % 2)
-        self.parts.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.part, self.history = None, []
+        self.box.addWidget(fit_all)
+        self.box.row(fit, clear)
+        self.one_part = (fit, clear)
         self.reset()
+
+    @property
+    def part(self):
+        """The part that is chosen in the whole window."""
+        return self.win.main.selected
 
     def hint(self):
         return self.HINT
@@ -347,25 +347,12 @@ class AdjustTool(Tool):
     def reset(self):
         self.grabbed = self.active = None  # active: (photo, point) touched last
 
-    def forget(self):
-        """Another photo or project was opened."""
-        self.part, self.history = None, []
-        self.reset()
+    def busy(self):
+        return False
 
     def refresh(self):
-        n = len(self.model.specs)
-        if self.part is None or self.part >= n:
-            self.part = n - 1 if n else None
-            self.reset()
-        self.parts.clear()
-        self.parts.addItems([self.model.part_name(i) for i in range(n)])
-        self.parts.setCurrentIndex(-1 if self.part is None else self.part)
-
-    def select(self, i):
-        self.part = i if 0 <= i < len(self.model.specs) else None
-        self.reset()
-        self.parts.setCurrentIndex(-1 if self.part is None else self.part)
-        self.repaint()
+        for button in self.one_part:
+            button.setEnabled(self.part is not None)
 
     def outline(self, view, i=None):
         i = self.part if i is None else i
@@ -386,25 +373,11 @@ class AdjustTool(Tool):
             self.say(str(err))
             self.win.refresh()
             return False
-        self.history = [*self.history[-49:], self.state()]
         self.model.specs = [specs.get(i, s) for i, s in enumerate(self.model.specs)]
         self.model.rebuild()
         self.say("")
         self.win.parts_edited()
         return True
-
-    def state(self):
-        return list(self.model.specs), dict(self.model.multiview.beside)
-
-    def undo(self):
-        if self.history and len(self.history[-1][0]) == len(self.model.specs):
-            self.model.specs, self.model.multiview.beside = self.history.pop()
-            self.model.rebuild()
-            self.reset()
-            self.win.parts_edited()
-        else:  # a part was added or removed since
-            self.history = []
-            self.say("There is no correction to undo.")
 
     def fit(self, indices):
         indices = [i for i in indices if i is not None]
@@ -413,7 +386,11 @@ class AdjustTool(Tool):
             self.say("No other photo is aligned yet. Add one and mark 2 points in it that are also marked in this one, "
                      "such as the top and the bottom.")
             return
-        before, history = self.state(), self.history
+        with self.win.main.history:  # one step to undo, with the photo's place
+            self._fit(indices, edges)
+        self.win.main.show_state()
+
+    def _fit(self, indices, edges):
         beside = place_photos(self.win.alignment, self.model.specs, self.model.results, edges) if indices else {}
         if beside:
             try:
@@ -422,18 +399,15 @@ class AdjustTool(Tool):
                 beside = {}  # some part would be lost; the photo stays where it was
             else:
                 self.win.parts_edited()
-                self.history = [*history[-49:], before]
         specs, nothing = {}, []
         for i in indices:
             spec, found, unclear = fit_part(self.win.alignment, self.model.specs[i], self.model.results[i], edges)
             if found:
                 specs[i] = spec
             if unclear:
-                nothing.append(f"{self.model.part_name(i)} ({', '.join(unclear)})")
+                nothing.append(f"{self.model.part_title(i)} ({', '.join(unclear)})")
         if specs and not self.apply(specs):
             return
-        if specs:
-            self.history = [*history[-49:], before]  # one step to undo, with the photo's place
         if nothing:
             self.say("No clear edges for " + "; ".join(nothing) + ". Drag the lines there by hand if they are off.")
 
@@ -473,7 +447,7 @@ class AdjustTool(Tool):
                 if cv2.pointPolygonTest(line, (float(p[0]), float(p[1])), True) * pane.zoom >= -LINE_GRAB:
                     under.append((cv2.contourArea(line), i))
         if under:
-            self.select(min(under)[1])
+            self.win.main.select_part(min(under)[1])
             if self.model.specs[self.part].kind == "mv_plate":
                 self.say("This part hangs on common points. Drag those in step 1 to change it.")
 
@@ -521,14 +495,16 @@ class AdjustTool(Tool):
 
     def backspace(self):
         if self.active is None:
-            return
+            self.say("Click a white point first; then Backspace deletes it.")
+            return True
         view, index = self.active
         points = self.outline(view)
         self.reset()
         if points is None or index >= len(points) or len(points) <= 3:
             self.say("An outline keeps at least 3 points.")
-            return
-        self.apply({self.part: with_outline(self.model.specs[self.part], view, np.delete(points, index, axis=0))})
+        else:
+            self.apply({self.part: with_outline(self.model.specs[self.part], view, np.delete(points, index, axis=0))})
+        return True
 
     # --- drawing ---------------------------------------------------------
 

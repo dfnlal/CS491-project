@@ -1,6 +1,6 @@
-"""Window for modeling from up to four photos (front, right, back, left).
+"""Page for modeling from up to four photos (front, right, back, left).
 
-The front photo is the one open in the main window. Parts made here are
+The front photo is the one that was opened first. Parts made here are
 added to the same model, so 3D view, saving and export are unchanged.
 See multiview.py for how the photos are combined.
 """
@@ -10,20 +10,18 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PyQt6.QtCore import QPointF, Qt
-from PyQt6.QtGui import QColor, QImage, QKeySequence, QPainter, QPen, QPolygonF, QTransform
+from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF, QTransform
 from PyQt6.QtWidgets import (
     QButtonGroup,
-    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QPushButton,
-    QRadioButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -33,26 +31,36 @@ from .model import PartSpec, ring_outline_points
 from .multiview import ACROSS, FRONTAL, MULTIVIEW_KINDS, PLATE_THICKNESS, SIDE, VIEWS, change
 from .multiview_tools import AdjustTool, SweepTool
 from .refine import part_pixels, placed
+from .theme import BACK, ERROR, MUTED, SELECTED
+from .widgets import Column, PinchZoom, Section, StepStrip, ToolRow, key_line, leave_keys_to_the_photo, note, segments
 
 POINTS, SWEEP, ADJUST, BODY, PLATE = range(5)
+STEPS = (  # icon, name, tooltip
+    ("points", "Mark points", "The same spots in two or more photos. They put the photos in their place."),
+    ("base", "Sweep a base", "Draw the base of a part in any photo, then drag along the part in another one."),
+    ("fit", "Fit and correct", "Lay the outlines of the parts exactly on the object, by themselves or by hand."),
+    ("body", "Two outlines", "A part from its outline in the front photo and in a side photo."),
+    ("plate", "Flat part", "A thin part, such as a wing, from its corners. They must be common points."),
+)
 HINTS = {
     POINTS: "Click the same spot in two or more photos, then press Enter for the next point. Start with the top and the "
-            "bottom. The dashed line shows the height where the spot should be. Drag a mark to correct it. "
-            "To go back to a point, choose it in the list.",
-    BODY: "Click around the part, corner by corner, in the front (or back) photo and in one side photo. Enter creates it. "
-          "If common points mark its nearest and farthest edge, one outline is enough. "
-          "Backspace removes a corner, Esc clears the outlines.",
-    PLATE: "Click the corners of the flat part in order; they must be common points with a 3D position. Enter creates it. "
-           "Backspace removes a corner.",
+            "bottom. The dashed line shows how high the spot should be; drag a mark to correct it.",
+    BODY: "Click around the part in the front (or back) photo and in one side photo, then press Enter. "
+          "If common points mark its nearest and farthest edge, one outline is enough.",
+    PLATE: "Click the corners of the flat part in order, then press Enter. The corners must be common points with a 3D position.",
+}
+STEP_BACK = (("Backspace", "one step back"), ("Esc", "start over"))
+KEYS = {  # for the line at the bottom
+    POINTS: (("Enter", "next point"), ("Backspace", "delete the point")),
+    SWEEP: (("Enter", "close the base, or sweep between two common points"), *STEP_BACK),
+    ADJUST: (("Double click", "add a point"), ("Backspace", "delete the point you touched")),
+    BODY: (("Enter", "create the part"), *STEP_BACK),
+    PLATE: (("Enter", "create the part"), *STEP_BACK),
 }
 OK_COLOR, BAD_COLOR, CURRENT_COLOR, WAITING_COLOR = "#69f0ae", "#ff5252", "#ffca28", "#90a4ae"
 GUESSED_COLOR = "#ffa726"  # parts drawn in one photo with no common point on them
 GRAB = 10  # screen pixels
 OUTLINE_GRAB = 4  # smaller: a corner of an outline may really lie close to a common point
-
-
-TOOL_KEYS = {Qt.Key.Key_Return: "enter", Qt.Key.Key_Enter: "enter", Qt.Key.Key_Escape: "escape",
-             Qt.Key.Key_Backspace: "backspace", Qt.Key.Key_Delete: "backspace"}
 
 
 def _pen(color, width=1.5, style=Qt.PenStyle.SolidLine):
@@ -65,15 +73,15 @@ def _polygon(points):
     return QPolygonF([QPointF(float(x), float(y)) for x, y in points])
 
 
-class PhotoPane(QWidget):
+class PhotoPane(PinchZoom, QWidget):
     """One of the four photos, with zoom and pan."""
 
     def __init__(self, window, view):
         super().__init__()
         self.win, self.view = window, view
         self.setMouseTracking(True)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setMinimumSize(220, 180)
+        self.setAcceptDrops(view != "front")
+        self.setMinimumSize(150, 130)
         self.photo = None
         self.message = ""
         self.fitted = self.close = True
@@ -100,7 +108,9 @@ class PhotoPane(QWidget):
             if spots is not None:
                 a, b = np.clip(spots.min(axis=0), lo, hi), np.clip(spots.max(axis=0), lo, hi)
                 room = 0.2 * float((b - a).max()) + 10
-                lo, hi = np.maximum(a - room, lo), np.minimum(b + room, hi)
+                near = np.maximum(a - room, lo), np.minimum(b + room, hi)
+                if ((hi - lo) / (near[1] - near[0])).min() > 1.3:  # else the whole photo is close enough
+                    lo, hi = near
             w, h = hi - lo
             self.zoom = 0.95 * min(self.width() / w, self.height() / h)
             self.pan = QPointF(*(np.array([self.width(), self.height()]) / 2 - 0.5 * (lo + hi) * self.zoom))
@@ -125,18 +135,32 @@ class PhotoPane(QWidget):
 
     # --- input -----------------------------------------------------------
 
-    def wheelEvent(self, event):
-        p = event.position()
+    def zoom_at(self, p, factor):
         at = self.to_photo(p)
-        self.zoom = float(np.clip(self.zoom * 1.15 ** (event.angleDelta().y() / 120), 0.05, 40))
+        self.zoom = float(np.clip(self.zoom * factor, 0.05, 40))
         self.pan = QPointF(p.x() - at[0] * self.zoom, p.y() - at[1] * self.zoom)
         self.fitted = False
         self.update()
 
+    def wheelEvent(self, event):
+        self.zoom_at(event.position(), 1.15 ** (event.angleDelta().y() / 120))
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        event.acceptProposedAction()
+        if self.win.main.confirm_image_rights():
+            self.win.set_photo(self.view, event.mimeData().urls()[0].toLocalFile())
+
     def mousePressEvent(self, event):
+        self.win.setFocus()
         if self.photo is None:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self.win.choose_photo(self.view)
             return
-        if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+        if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton) or self.win.main.keys.space:
             self._pan_from = event.position()
             return
         if event.button() != Qt.MouseButton.LeftButton:
@@ -173,7 +197,7 @@ class PhotoPane(QWidget):
                 self.update()
 
     def mouseReleaseEvent(self, event):
-        if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+        if self._pan_from is not None:
             self._pan_from = None
         elif self.photo is not None and self.win.tool() is not None:
             self.win.tool().release(self, self.to_photo(event.position()))
@@ -192,10 +216,10 @@ class PhotoPane(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#2b2b2b"))
+        painter.fillRect(self.rect(), QColor(BACK))
         if self.photo is None:
-            painter.setPen(QColor("#bbbbbb"))
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.message)
+            painter.setPen(QColor(MUTED))
+            painter.drawText(self.rect().adjusted(12, 12, -12, -12), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.message)
             return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setTransform(QTransform(self.zoom, 0, 0, self.zoom, self.pan.x(), self.pan.y()))
@@ -222,14 +246,14 @@ class PhotoPane(QWidget):
         camera = self.win.alignment.cameras.get(self.view)
         if camera is None:
             return
-        for spec, result, known in zip(self.win.model.specs, self.win.model.results, self.win.known):
-            color = QColor("#4fc3f7" if known else GUESSED_COLOR)
+        for i, (spec, result, known) in enumerate(zip(self.win.model.specs, self.win.model.results, self.win.known)):
+            color = QColor(SELECTED if i == self.win.main.selected else "#4fc3f7" if known else GUESSED_COLOR)
             if self.win.mode() == ADJUST:
                 color.setAlpha(70)  # the chosen part is drawn by the tool
             rings = part_pixels(self.win.alignment, self.view, result.rings(), result, spec.kind in MULTIVIEW_KINDS)
             painter.setPen(_pen(color, 1.0))
-            for i in ring_outline_points(result):
-                painter.drawPolygon(_polygon(rings[i]))
+            for k in ring_outline_points(result):
+                painter.drawPolygon(_polygon(rings[k]))
 
     def draw_guide(self, painter):
         """Where the current point should be in this photo, as far as the others tell."""
@@ -280,8 +304,6 @@ class MultiViewWindow(QWidget):
     def __init__(self, main):
         super().__init__()
         self.main, self.model = main, main.model
-        self.setWindowTitle("3-Sweep - Multiple photos")
-        self.resize(1240, 820)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.images, self.edge_maps = {}, {}  # of the side photos, read when needed
         self.shown = {}  # view -> path (front: the image itself) now in the pane
@@ -297,14 +319,17 @@ class MultiViewWindow(QWidget):
         for i, view in enumerate(VIEWS):
             self.panes[view] = PhotoPane(self, view)
             self.labels[view] = QLabel()
-            self.labels[view].setWordWrap(True)
+            self.labels[view].setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            self.labels[view].setFixedHeight(28)
             self.buttons[view] = QPushButton("Add photo...")
+            self.buttons[view].setObjectName("link")
             self.buttons[view].clicked.connect(lambda _, v=view: self.choose_photo(v))
             self.buttons[view].setVisible(view != "front")
             head = QHBoxLayout()
             head.addWidget(self.labels[view], 1)
             head.addWidget(self.buttons[view])
             cell = QVBoxLayout()
+            cell.setSpacing(4)
             cell.addLayout(head)
             cell.addWidget(self.panes[view], 1)
             grid.addLayout(cell, i // 2, i % 2)
@@ -312,82 +337,73 @@ class MultiViewWindow(QWidget):
             grid.setRowStretch(k, 1)
             grid.setColumnStretch(k, 1)
 
+        self.strip = StepStrip()
+        self.hint = self.strip.text
+        page = QVBoxLayout(self)
+        page.setContentsMargins(0, 0, 0, 0)
+        page.setSpacing(0)
+        page.addWidget(self.strip)
+        grid.setContentsMargins(8, 4, 8, 8)
+        grid.setSpacing(8)
+        page.addLayout(grid, 1)
+
+        steps, others = Section("Steps"), Section("Only with common points", folded=True)
         self.modes = QButtonGroup(self)
-        step_box = QGroupBox("What to do")
-        steps = QVBoxLayout(step_box)
-        for i, text in enumerate(("1. Mark common points", "2. Sweep a base", "3. Fit and correct parts",
-                                  "Body from two outlines", "Flat part from points")):
-            button = QRadioButton(text)
+        for i, (name, text, tip) in enumerate(STEPS):
+            button = ToolRow(name, text, str(i + 1), tip)
             self.modes.addButton(button, i)
-            steps.addWidget(button)
+            (steps if i <= ADJUST else others).addWidget(button)
+        steps.box.setSpacing(1)
+        others.box.setSpacing(1)
         self.modes.button(POINTS).setChecked(True)
         self.modes.idClicked.connect(lambda _: self.mode_changed())
 
-        self.point_box = QGroupBox("Common points")
-        box = QVBoxLayout(self.point_box)
+        self.point_box = Section("Common points")
         self.point_list = QListWidget()
+        self.point_list.setMinimumHeight(150)
         self.point_list.itemClicked.connect(lambda item: self.list_clicked(item.data(Qt.ItemDataRole.UserRole)))
-        box.addWidget(self.point_list)
-        self.next_button = QPushButton("Next point (Enter)")
+        self.point_box.addWidget(self.point_list, 1)
+        self.next_button = QPushButton("Next point  (Enter)")
         self.next_button.clicked.connect(self.next_point)
-        self.delete_button = QPushButton("Delete point")
+        self.delete_button = QPushButton("Delete point  (Backspace)")
         self.delete_button.clicked.connect(self.delete_point)
-        box.addWidget(self.next_button)
-        box.addWidget(self.delete_button)
+        self.point_box.addWidget(self.next_button)
+        self.point_box.addWidget(self.delete_button)
 
-        self.body_box = QGroupBox("Body")
-        box = QVBoxLayout(self.body_box)
-        box.addWidget(QLabel("Section, seen from above:"))
-        self.section_box = QComboBox()
-        self.section_box.addItems(["Round", "Rectangular"])
-        box.addWidget(self.section_box)
+        self.body_box = Section("Cross-section, from above")
+        self.section_box = segments(("Round", "Rectangular"))
+        self.body_box.addWidget(self.section_box)
 
-        self.plate_box = QGroupBox("Flat part")
-        box = QVBoxLayout(self.plate_box)
-        self.corner_label = QLabel()
-        self.corner_label.setWordWrap(True)
-        box.addWidget(self.corner_label)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Thickness:"))
+        self.plate_box = Section("Flat part")
+        self.corner_label = note()
+        self.plate_box.addWidget(self.corner_label)
         self.thickness = QDoubleSpinBox()
         self.thickness.setRange(0.5, 100.0)
         self.thickness.setDecimals(1)
         self.thickness.setSuffix(" % of its size")
         self.thickness.setValue(100 * PLATE_THICKNESS)
-        row.addWidget(self.thickness)
-        box.addLayout(row)
+        self.plate_box.row(QLabel("Thickness"), self.thickness)
 
         self.tools = {SWEEP: SweepTool(self), ADJUST: AdjustTool(self)}
-        self.create_button = QPushButton("Create part (Enter)")
+        self.create_box = Section("New part")
+        self.create_button = QPushButton("Create part  (Enter)")
         self.create_button.clicked.connect(self.create_part)
-        undo = QPushButton("Undo last part")
-        undo.clicked.connect(self.main.undo_part)
-        show = QPushButton("Show 3D")
-        show.clicked.connect(self.main.show_3d)
-        for button in (self.next_button, self.delete_button, self.create_button, undo, show, *self.buttons.values()):
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Enter belongs to the photos
+        self.create_box.addWidget(self.create_button)
 
-        self.hint = QLabel()
-        self.hint.setWordWrap(True)
-        self.status = QLabel()
-        self.status.setWordWrap(True)
-        self.status.setStyleSheet("color: #ff8a65;")
-        self.guessed = QLabel()
-        self.guessed.setWordWrap(True)
+        self.status = note()
+        self.status.setStyleSheet(f"color: {ERROR};")
+        self.guessed = note()
         self.guessed.setStyleSheet(f"color: {GUESSED_COLOR};")
-        side = QVBoxLayout()
-        for widget in (step_box, self.hint, self.point_box, *(t.box for t in self.tools.values()), self.body_box,
-                       self.plate_box, self.create_button, self.status, self.guessed):
-            side.addWidget(widget, 1 if widget is self.point_box else 0)
-        side.addStretch(0)
-        side.addWidget(undo)
-        side.addWidget(show)
-        panel = QWidget()
-        panel.setLayout(side)
-        panel.setFixedWidth(290)
-        layout = QHBoxLayout(self)
-        layout.addLayout(grid, 1)
-        layout.addWidget(panel)
+        self.messages = Section("Note")
+        self.messages.addWidget(self.status)
+        self.messages.addWidget(self.guessed)
+        self.panel = Column([steps, others, *(t.box for t in self.tools.values()), self.body_box, self.plate_box,
+                             self.create_box, self.messages], 250, "left")
+        self.panel.add(self.point_box, 1)
+        self.panel.box.addStretch(0)
+        leave_keys_to_the_photo(self.panel)
+        for button in self.buttons.values():
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.mode_changed()
         self.refresh()
 
@@ -403,7 +419,14 @@ class MultiViewWindow(QWidget):
         return self.tools.get(self.mode())
 
     def show_hint(self):
-        self.hint.setText(self.tool().hint() if self.tool() else HINTS[self.mode()])
+        mode = self.mode()
+        if mode == SWEEP:
+            self.strip.show_steps((("circle1", "Draw the base"), ("circle3", "Sweep it")), int(self.tool().base is not None),
+                                  self.tool().hint())
+        else:
+            self.strip.show_steps([STEPS[mode][:2]], 0, self.tool().hint() if self.tool() else HINTS[mode])
+        if self.main.page() is self:
+            self.main.key_hints.setText(key_line(*KEYS[mode], ("Space + drag", "move a photo")))
 
     def mode_changed(self):
         mode = self.mode()
@@ -413,11 +436,13 @@ class MultiViewWindow(QWidget):
         self.point_box.setVisible(mode in (POINTS, PLATE))
         self.body_box.setVisible(mode == BODY)
         self.plate_box.setVisible(mode == PLATE)
-        self.create_button.setVisible(mode in (BODY, PLATE))
+        self.create_box.setVisible(mode in (BODY, PLATE))
         self.next_button.setVisible(mode == POINTS)
         self.delete_button.setVisible(mode == POINTS)
+        if mode == ADJUST and self.main.selected is None and self.model.specs:
+            self.main.select_part(len(self.model.specs) - 1)
         self.show_hint()
-        self.status.setText("")
+        self.say("")
         self.refresh()
 
     # --- photos ----------------------------------------------------------
@@ -438,12 +463,12 @@ class MultiViewWindow(QWidget):
             load_image(path)
         except (OSError, ValueError, cv2.error) as err:
             reason = "the file is empty or is not an image" if isinstance(err, cv2.error) else err
-            self.status.setText(f"Could not open photo: {reason}")
+            self.say(f"Could not open photo: {reason}")
             return
         if self.multiview.photos.get(view) == path:
             return
         if any(view in (*spec.outlines, spec.base.get("view"), spec.sweep.get("view")) for spec in self.model.specs):
-            self.status.setText(f"The {view} photo was not replaced: a part was drawn or corrected in it.")
+            self.say(f"The {view} photo was not replaced: a part was drawn or corrected in it.")
             return
 
         def edit(multiview):  # marks belong to the pixels of the old photo
@@ -466,7 +491,7 @@ class MultiViewWindow(QWidget):
             if view == "front":
                 pane.set_photo(self.model.image)
             elif source is None:
-                pane.set_photo(None, f"No {view} photo.\n\nOne side photo is enough for the shape.")
+                pane.set_photo(None, f"Click to add the {view} photo, or drop it here.\n\nOne side photo is enough for the shape.")
             else:
                 try:
                     pane.set_photo(load_image(source))
@@ -507,44 +532,51 @@ class MultiViewWindow(QWidget):
             self.outlines, self.clicks = {}, []
             self.images, self.edge_maps = {}, {}
             self.tools[SWEEP].reset()
-            self.tools[ADJUST].forget()
+            self.tools[ADJUST].reset()
         self.load_panes()
         self.alignment = self.multiview.align()
         if self.current not in self.multiview.points:
             self.current = None
         self.corners = [i for i in self.corners if self.alignment.solved(i)]
         for view in VIEWS:
-            text = f"<b>{view.capitalize()}</b>"
+            state, color, why = "", MUTED, ""
             if view == "front":
-                text += " (photo of the main window)"
+                state = "the photo you opened"
             elif view in self.alignment.missing:
-                text += f" - {self.alignment.missing[view]}"
+                state, color = self.alignment.missing[view], GUESSED_COLOR
             elif view in self.alignment.cameras:
-                text += " - aligned"
+                state, color = "aligned", OK_COLOR
                 if view in self.alignment.assumed:
                     other = self.alignment.assumed[view]
                     found = self.multiview.beside.get(view, [None, None])[1] == other
-                    how = "placed by the edges of the parts" if found else f"centered on the {other} photo"
-                    text += f", {how} (no point marked in both)"
+                    state += ", placed by the parts" if found else ", centered"
+                    why = (f"No point is marked both here and in the {other} photo. " +
+                           ("The edges of the parts tell how far to the side it is." if found else
+                            f"It is centered on the {other} photo until \"Fit all parts\" finds its place."))
             elif self.multiview.photos.get(view):
-                text += " - mark 2 points here that are also marked in another photo"
+                state, color = "mark 2 points here that are also marked in another photo", GUESSED_COLOR
+            text = f'<b>{view.capitalize()}</b>&nbsp; <span style="color:{color}">{state}</span>'
+            self.labels[view].setToolTip(why or state)
             self.labels[view].setText(text)
         self.point_list.clear()
         for pid, marks in self.multiview.points.items():
             item = QListWidgetItem(f"{pid}: {self.describe(pid, marks)}")
             item.setData(Qt.ItemDataRole.UserRole, pid)
-            item.setForeground(QColor(BAD_COLOR if self.alignment.suspicious(pid) else "#888888")
+            item.setForeground(QColor(BAD_COLOR if self.alignment.suspicious(pid) else MUTED)
                                if self.alignment.suspicious(pid) or not self.alignment.solved(pid) else self.palette().text())
             self.point_list.addItem(item)
             if pid == self.current:
                 self.point_list.setCurrentItem(item)
         self.delete_button.setEnabled(self.current is not None)
         self.tools[ADJUST].refresh()
+        if self.model.specs and self.mode() == ADJUST and self.main.selected is None:
+            self.main.select_part(len(self.model.specs) - 1)
         self.known = placed(self.model.results)
-        guessed = [self.model.part_name(i) for i, known in enumerate(self.known) if not known]
+        guessed = [self.model.part_title(i) for i, known in enumerate(self.known) if not known]
         self.guessed.setVisible(bool(guessed))
         self.guessed.setText(f"Depth is guessed (orange): {', '.join(guessed)}. Mark a common point on each, or use "
                              "\"Fit all parts\" in step 3.")
+        self.show_messages()
         self.corner_label.setText("Corners: " + (" - ".join(map(str, self.corners)) or "none yet"))
         for pane in self.panes.values():
             pane.update()
@@ -581,10 +613,10 @@ class MultiViewWindow(QWidget):
         try:
             change(self.model, edit)
         except ValueError as err:
-            self.status.setText(str(err))
+            self.say(str(err))
             self.refresh()
             return False
-        self.status.setText("")
+        self.say("")
         self.main.parts_changed()
         self.refresh()
         return True
@@ -603,7 +635,7 @@ class MultiViewWindow(QWidget):
                 p = self.multiview.points[pid][view]
             self.outlines.setdefault(view, []).append([float(p[0]), float(p[1])])
             self.clicks.append(view)
-            self.status.setText("")
+            self.say("")
             self.refresh()
         elif pid is not None:
             self.add_corner(pid)
@@ -637,14 +669,22 @@ class MultiViewWindow(QWidget):
         if self.current is None:
             return
         if any(self.current in spec.corners for spec in self.model.specs):
-            self.status.setText(f"Point {self.current} is a corner of a flat part, so it was not deleted.")
+            self.say(f"Point {self.current} is a corner of a flat part, so it was not deleted.")
             return
         self.change(lambda mv: mv.points.pop(self.current, None))
 
     # --- parts -----------------------------------------------------------
 
+    def show_messages(self):
+        self.status.setVisible(bool(self.status.text()))
+        self.messages.setVisible(bool(self.status.text()) or not self.guessed.isHidden())
+
+    def say(self, text):
+        self.status.setText(text)
+        self.show_messages()
+
     def part_added(self):
-        self.tools[ADJUST].part = len(self.model.specs) - 1
+        self.main.select_part(len(self.model.specs) - 1)
         self.main.parts_changed()
         self.refresh()
 
@@ -654,11 +694,11 @@ class MultiViewWindow(QWidget):
 
     def add_corner(self, pid):
         if not self.alignment.solved(pid):
-            self.status.setText(f"Point {pid} has no 3D position: {self.describe(pid, self.multiview.points[pid])}.")
+            self.say(f"Point {pid} has no 3D position: {self.describe(pid, self.multiview.points[pid])}.")
             return
         if pid not in self.corners:
             self.corners.append(pid)
-        self.status.setText("")
+        self.say("")
         self.refresh()
 
     def create_part(self):
@@ -672,40 +712,78 @@ class MultiViewWindow(QWidget):
         try:
             self.model.add_part(spec)
         except ValueError as err:  # keep the clicks, so that they can be corrected
-            self.status.setText(str(err))
+            self.say(str(err))
             return
         self.outlines, self.clicks, self.corners = {}, [], []
-        self.status.setText("")
+        self.say("")
         self.main.parts_changed()
         self.refresh()
 
     def keyPressEvent(self, event):
         key, mode, tool = event.key(), self.mode(), self.tool()
-        if tool is not None and key in TOOL_KEYS:
-            getattr(tool, TOOL_KEYS[key])()
-            self.refresh()
-        elif mode == ADJUST and event.matches(QKeySequence.StandardKey.Undo):
-            tool.undo()
-        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self.next_point() if mode == POINTS else self.create_part()
-        elif key == Qt.Key.Key_Escape:
-            if mode == BODY:
-                self.outlines, self.clicks = {}, []
-            elif mode == PLATE:
-                self.corners = []
-            self.refresh()
-        elif key in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete):
-            if mode == POINTS:
-                self.delete_point()
-            elif mode == BODY and self.clicks:
-                self.outlines[self.clicks.pop()].pop()
-            elif mode == PLATE and self.corners:
-                self.corners.pop()
-            if mode != POINTS:  # delete_point refreshes, and may have left a message
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if tool is not None:
+                tool.enter()
                 self.refresh()
-        elif key == Qt.Key.Key_F:
-            close = not all(pane.fitted and pane.close for pane in self.panes.values())
-            for pane in self.panes.values():
-                pane.fit(close)
-        else:
+            else:
+                self.next_point() if mode == POINTS else self.create_part()
+        elif key == Qt.Key.Key_Delete and self.step_back():
+            pass
+        elif not self.main.keys.press(event):
             super().keyPressEvent(event)
+
+    # --- keys, see shortcuts.py --------------------------------------------
+
+    def drawing(self):
+        tool = self.tool()
+        return tool.busy() if tool is not None else bool(self.clicks or self.corners)
+
+    def step_back(self):
+        mode, drawing = self.mode(), self.drawing()
+        if self.tool() is not None:
+            taken = self.tool().backspace()
+            self.refresh()
+            return "drawing" if drawing else "other" if taken else ""
+        if mode == POINTS:
+            if self.current is None and self.multiview.points:
+                self.current = max(self.multiview.points)
+            self.delete_point()
+            return "other"
+        if not drawing:
+            return ""
+        if mode == BODY:
+            self.outlines[self.clicks.pop()].pop()
+        else:
+            self.corners.pop()
+        self.refresh()
+        return "drawing"
+
+    def cancel(self):
+        drawing = self.drawing()
+        if self.tool() is not None:
+            self.tool().escape()
+        self.outlines, self.clicks, self.corners = {}, [], []
+        self.refresh()
+        return drawing
+
+    def pick_tool(self, i):
+        if i > PLATE:
+            return False
+        self.modes.button(i).click()
+        return True
+
+    def zoom_by(self, factor):
+        for pane in self.panes.values():
+            pane.zoom_at(QPointF(pane.width() / 2, pane.height() / 2), factor)
+
+    def fit(self):
+        """The object in every photo; a second time: the whole photos."""
+        close = not all(pane.fitted and pane.close for pane in self.panes.values())
+        for pane in self.panes.values():
+            pane.fit(close)
+
+    def part_selected(self):
+        """Another part was chosen in the main window."""
+        self.tools[ADJUST].reset()
+        for pane in self.panes.values():
+            pane.update()

@@ -202,7 +202,7 @@ def test_the_window_is_swept_by_clicking(aligned, tmp_path):
 def test_the_other_tools_in_the_window(aligned):
     win, mv = aligned
     tool = mv.tools[SWEEP]
-    tool.kinds.button(1).click()  # corners
+    tool.kinds.setCurrentIndex(1)  # corners
     for p in ((-40, 500, 0), (40, 500, 0), (30, 440, 0)):
         click(mv, "front", spot("front", *p))
     click(mv, "right", (50, 50))
@@ -215,13 +215,13 @@ def test_the_other_tools_in_the_window(aligned):
     key(mv, Qt.Key.Key_Escape)
     assert tool.base is None
 
-    tool.kinds.button(2).click()  # freehand
+    tool.kinds.setCurrentIndex(2)  # freehand
     t = np.linspace(0, 2 * np.pi, 60)
     drag(mv.panes["front"], *(np.stack([300 + 50 * np.cos(t), 400 + 30 * np.sin(t)], axis=1)))
     assert tool.base["tool"] == "freehand"
     key(mv, Qt.Key.Key_Escape)
 
-    tool.kinds.button(3).click()  # automatic: the blue pane of the window
+    tool.kinds.setCurrentIndex(3)  # automatic: the blue pane of the window
     click(mv, "front", spot("front", 5, 425, 0))
     assert tool.base["tool"] == "circle"
     _, _, a, _ = ellipse(tool.base["points"])

@@ -218,7 +218,7 @@ def rocket(opened):  # noqa: F811
 def test_fitting_correcting_and_undoing_in_the_window(rocket):
     win, mv = rocket
     tool = mv.tools[ADJUST]
-    assert tool.part == 0 and tool.parts.currentText() == win.model.part_name(0)
+    assert tool.part == 0 and win.parts_panel.list.currentRow() == 0
     tool.fit([0])
     assert "right" in win.model.specs[0].outlines
     assert not any(pane.grab().isNull() for pane in mv.panes.values())
@@ -233,8 +233,8 @@ def test_fitting_correcting_and_undoing_in_the_window(rocket):
     key(mv, Qt.Key.Key_Delete)
     assert len(win.model.specs[0].outlines["right"]) == len(before) - 1
     assert np.ptp(win.model.results[0].rings()[..., 2]) < wider
-    tool.undo()
-    tool.undo()
+    win.undo_part()
+    win.undo_part()
     assert win.model.specs[0].outlines["right"] == before
 
     outline = tool.outline("right")
@@ -255,11 +255,10 @@ def test_fitting_correcting_and_undoing_in_the_window(rocket):
 def test_a_correction_that_cannot_be_built_changes_nothing(rocket):
     win, mv = rocket
     tool = mv.tools[ADJUST]
-    specs = list(win.model.specs)
+    specs, steps = list(win.model.specs), len(win.history.steps)
     assert not tool.apply({0: with_outline(specs[0], "right", [(10, 10), (60, 60), (60, 10), (10, 60)])})
     assert mv.status.text() and win.model.specs == specs
-    tool.undo()
-    assert "no correction" in mv.status.text()
+    assert len(win.history.steps) == steps  # so undo takes back what was before it
 
 
 def test_fitting_without_aligned_photos_explains_what_to_do(opened):  # noqa: F811

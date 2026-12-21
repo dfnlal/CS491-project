@@ -230,6 +230,12 @@ class Model:
         name = {"plate": "plate", "lathe": "round", **measured}.get(self.specs[i].kind) or names[self.results[i].kind]
         return f"part_{i}_{name}"
 
+    def part_title(self, i):
+        """Name of a part for people; part_name is the one in exported files."""
+        names = {"circle": "Cylinder", "rect": "Cuboid", "free": "Free-form", "plate": "Flat outline", "lathe": "Round outline",
+                 "mv_round": "Round body", "mv_box": "Box body", "mv_plate": "Flat part", "mv_sweep": "Swept base"}
+        return f"{i + 1}. {names[self.specs[i].kind]}"
+
     def set_section(self, i, section):
         """Give a free-form part another cross-section. Raises ValueError,
         and changes nothing, when the part cannot be built with it."""

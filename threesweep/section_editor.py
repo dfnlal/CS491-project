@@ -209,6 +209,7 @@ class SectionEditor(QDialog):
         self.message.setStyleSheet("color: #d32f2f;")
         layout.addWidget(self.message)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        buttons.buttons()[0].setAutoDefault(False)  # so that Enter belongs to the other one
         self.use_button = QPushButton("Use as profile")
         buttons.addButton(self.use_button, QDialogButtonBox.ButtonRole.AcceptRole)
         self.use_button.setDefault(True)
