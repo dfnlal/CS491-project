@@ -74,7 +74,8 @@ Soldan **Cylinder** (silindir) ya da **Cuboid** (kutu) seç, sonra:
    - Kutu: tabanın ikinci kenarı.
 3. **Basılı tutup parça boyunca sürükle:** eksen. Sürüklerken parça fotoğraftaki
    kenarlara yapışıyor (önizleme beyaz, bulunan kenar noktaları pembe).
-   Bırakınca parça eklenir.
+   Bırakınca parça eklenir. Arka planı tek renk olan görsellerde (beyaz zemindeki bir
+   çizim gibi) nesnenin dış hattı da kullanılır; rengi zemine çok yakın kenarlar da bulunur.
 
 Parçalar birbirine otomatik bağlanır. Yeni bir parçanın ucu daha önce çizilmiş bir parçaya
 değiyorsa, derinliği o parçanın eksenine oturacak şekilde ayarlanır. Örneğin kulp kupanın

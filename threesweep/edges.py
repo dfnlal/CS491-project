@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from .geometry import normalize
+from .silhouette import plain_background_silhouette
 
 
 def load_image(path, max_size=1600):
@@ -46,6 +47,10 @@ class EdgeMap:
         self.gy = cv2.Sobel(blurred, cv2.CV_32F, 0, 1, ksize=3)
         self.h, self.w = gray.shape
         self.mask = self.reach = None
+        if mask is None:
+            # On a plain background the object's outline is known even where
+            # its sides are too faint for Canny (see silhouette.py).
+            mask = plain_background_silhouette(image_bgr)
         if mask is not None and mask.any():
             self._use_mask(mask)
 
