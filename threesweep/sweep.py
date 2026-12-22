@@ -91,6 +91,9 @@ class SweepResult:
         return float(np.linalg.norm(np.diff(self.centers, axis=0), axis=1).sum())
 
 
+STEP_OUT = 2.5  # pixels per slice; a side that turns outward faster, alone, is where another part begins
+
+
 def fit_slice(edge_map, center, normal, w_pos, w_neg, max_change, slack=0.0):
     """One step of the sweep, also used with several photos (refine.py): how much
     larger a slice has to be than the one before it, and how far it has to move
@@ -100,6 +103,15 @@ def fit_slice(edge_map, center, normal, w_pos, w_neg, max_change, slack=0.0):
     m = max_change
     h_pos = edge_map.cast_ray(center, normal, (1 - m) * w_pos - slack, (1 + m) * w_pos + slack, expected=w_pos)
     h_neg = edge_map.cast_ray(center, -normal, (1 - m) * w_neg - slack, (1 + m) * w_neg + slack, expected=w_neg)
+    if h_pos is not None and h_neg is not None:
+        # On one side something else begins, such as a handle, so what was hit there is not the end of the part.
+        outer = [edge_map.on_outline(center + h * normal) for h in (h_pos, -h_neg)]
+        if outer[0] != outer[1]:
+            h_pos, h_neg = (h_pos, None) if outer[0] else (None, h_neg)
+        elif outer[0]:
+            out_pos, out_neg = h_pos - w_pos, h_neg - w_neg
+            if max(out_pos, out_neg) > STEP_OUT and min(abs(out_pos), abs(out_neg)) < max(out_pos, out_neg) / 3:
+                h_pos, h_neg = (None, h_neg) if out_pos > out_neg else (h_pos, None)
     factor, shift = 1.0, 0.0
     if h_pos is not None and h_neg is not None:
         factor = (h_pos + h_neg) / (w_pos + w_neg)

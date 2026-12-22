@@ -55,6 +55,7 @@ class PartSpec:
     outlines: dict = field(default_factory=dict)  # view -> outline, pixels of that photo (any part can have them)
     base: dict = field(default_factory=dict)  # "mv_sweep": the photo, tool and points of the base, see shapes.py
     sweep: dict = field(default_factory=dict)  # and the photo and the two ends of the drag
+    region: str = ""  # where the part was found in the photo (mask_to_text), its sides follow this outline
     corners: list = field(default_factory=list)  # ids of common points, in order around a flat part
     thickness: float = PLATE_THICKNESS  # of a flat part, as a fraction of its size
     # 3D edits made after modeling, applied around the part's own center
@@ -97,6 +98,8 @@ class PartSpec:
                 del d["outlines"]
         if self.kind != "mv_sweep":
             del d["base"], d["sweep"]
+        if not self.region:
+            del d["region"]
         return d
 
 
@@ -108,6 +111,7 @@ class Model:
         self.image_path = None
         self.edge_map = None
         self.mask = None
+        self._guided = {}  # region of a part -> (edge map, the same with that region), see edges_for
         self.fill_texture = True
         self.back_texture = "repeat"  # see mesh.back_to_front
         self.sensitivity = 1.0
@@ -139,10 +143,26 @@ class Model:
         self.mask = mask
         self.set_sensitivity(self.sensitivity)
 
+    def edges_for(self, spec):
+        """The edges this part snaps to: its own outline first, if that was found."""
+        if not spec.region or self.edge_map is None:
+            return self.edge_map
+        source, guided = self._guided.pop(spec.region, (None, None))
+        if source is not self.edge_map:  # new, or the sensitivity has changed
+            mask, guided = mask_from_text(spec.region), self.edge_map
+            if mask.shape == self.image.shape[:2]:
+                inside = mask if self.mask is None else mask & self.mask  # nothing outside what the user selected
+                if inside.sum() > 0.5 * mask.sum():
+                    guided = self.edge_map.with_mask(inside)
+        self._guided[spec.region] = self.edge_map, guided
+        while len(self._guided) > 4:  # the ones used last; each is as large as the photo
+            del self._guided[next(iter(self._guided))]
+        return guided
+
     def build(self, spec):
         if spec.kind in MULTIVIEW_KINDS:
             return self.multiview.build(spec)
-        result = build_primitive(spec.kind, spec.s1, spec.s2, spec.s3, spec.axis, self.edge_map, spec.options())
+        result = build_primitive(spec.kind, spec.s1, spec.s2, spec.s3, spec.axis, self.edges_for(spec), spec.options())
         return self.multiview.refine(result, spec.outlines)
 
     def add_part(self, spec):

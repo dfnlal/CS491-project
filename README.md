@@ -97,6 +97,14 @@ Soldaki seçenekler (makaledeki kısıtlar). Seçili parça yokken bundan sonra 
 | Flip depth | Parça kameraya doğru değil de ters yöne eğik çıktıysa diğer çözümü seçer |
 | Show edges / Sensitivity | Bulunan kenarları gösterir, hassasiyeti ayarlar |
 
+### Desenli nesneler ve kalabalık arka plan
+
+Arka plan düz değilse ya da nesnenin üzerinde desen varsa, eksen çizilirken parçanın kendi dış hattı
+fotoğrafta aranır ve kenarlar bu hatta oturur. Ayrıca bir şeye basmak gerekmez. Nesne seçimi modeli
+yüklüyse o kullanılır, yüklü değilse renklere bakılır (GrabCut). Bulunan hat parçayla birlikte proje
+dosyasına kaydedilir. Gövde ile kulp ayrı parçalar olarak çizilmelidir. Bir parça yanlış hattı izlerse
+**Edges in the photo** altındaki **Find the part's outline** seçeneğini kapatıp parçayı yeniden çiz.
+
 ### Nesne seçimi (AI)
 
 İlk kullanımdan önce model dosyalarını bir kez indir (yaklaşık 145 MB):
