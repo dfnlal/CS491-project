@@ -5,6 +5,7 @@ Here a Canny edge map is enough for a first version; a better edge
 detector can replace `EdgeMap.__init__` without touching the rest.
 """
 
+import copy
 from pathlib import Path
 
 import cv2
@@ -46,6 +47,7 @@ class EdgeMap:
         self.gx = cv2.Sobel(blurred, cv2.CV_32F, 1, 0, ksize=3)
         self.gy = cv2.Sobel(blurred, cv2.CV_32F, 0, 1, ksize=3)
         self.h, self.w = gray.shape
+        self.colors, self._in_color = (image_bgr, high, blur_sigma), None
         self.mask = self.reach = None
         if mask is None:
             # On a plain background the object's outline is known even where
@@ -126,6 +128,23 @@ class EdgeMap:
         if best is None:
             return p
         return p + best[1] * best[0] * normalize(direction)
+
+    def in_color(self):
+        """The same edges, and those between colors that are equally bright, such as
+        a gray body in front of a red fin."""
+        if self._in_color is None:
+            image, high, blur_sigma = self.colors
+            other = self._in_color = copy.copy(self)
+            if image.ndim == 3:
+                blurred = cv2.GaussianBlur(image, (0, 0), blur_sigma)
+                gx, gy = (cv2.Sobel(blurred, cv2.CV_16S, *d, ksize=3) for d in ((1, 0), (0, 1)))
+                strongest = np.argmax(gx.astype(np.int32) ** 2 + gy.astype(np.int32) ** 2, axis=2)[..., None]
+                gx, gy = (np.ascontiguousarray(np.take_along_axis(g, strongest, axis=2)[..., 0]) for g in (gx, gy))
+                edges = cv2.Canny(gx, gy, 0.5 * high, high, L2gradient=True) > 0
+                other.edges = self.edges | edges
+                other.hit_mask = self.hit_mask | (cv2.dilate(edges.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0)
+                other.gx, other.gy = np.where(self.hit_mask, self.gx, gx), np.where(self.hit_mask, self.gy, gy)
+        return self._in_color
 
     def overlay_rgba(self, color=(255, 60, 60, 220)):
         """RGBA image with edge pixels colored, for drawing over the photo."""

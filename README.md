@@ -185,7 +185,9 @@ işaretler kırmızı olur; işareti sürükleyerek düzelt. Düğme gibi çık�
 
 Sonra parçayı tara: **başka bir yandan çekilmiş** fotoğrafta parçanın bir ucundan öbür ucuna sürükle (ör. tabanı önden,
 uzunluğu yandan). Taban parçanın yukarıdan eğik görünen üst yüzüyse, aynı fotoğrafta aşağı doğru sürükle. Tarama bütün
-fotoğraflarda aynı anda görünür. **Follow the edges** açıksa kalınlık, sürüklediğin fotoğraftaki kenarları izler.
+fotoğraflarda aynı anda görünür. Kalınlık, **One photo** sayfasındaki gibi dilim dilim, sürüklediğin fotoğraftaki kenarları
+izler; daralan ve genişleyen gövdeler de böyle taranır. Net kenar yoksa parça tabanının boyutunda kalır ve bu yazıyla
+bildirilir. Her yerde aynı kalınlıkta bir parça için **Follow the edges**'i kapat.
 
 **3. Fit and correct.** **Fit all parts**, taranmış parçaların kenarlarını diğer fotoğraflarda arar; derinlikleri ve her
 yüzün dokusu buradan gelir. Net kenar bulunamayan yerler yazıyla bildirilir. Elle düzeltmek için parçayı fotoğrafta tıkla, sonra:

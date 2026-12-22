@@ -7,7 +7,8 @@ import trimesh
 from PyQt6.QtCore import Qt
 
 from test_app import mouse, qapp  # noqa: F401
-from test_multiview import CAMERAS, SPOTS, click, key, marks, opened, spec, spot, volume  # noqa: F401
+from test_multiview import CAMERAS, HULL, SPOTS, click, key, marks, opened, spec, spot, volume  # noqa: F401
+from threesweep.adjust import editable_outline, is_circle, with_outline, without_corrections
 from threesweep.freeform import is_simple
 from threesweep.gameready import LOD_LEVELS, lod_args, part_colliders
 from threesweep.mesh import primitive_mesh, signed_volume
@@ -190,7 +191,8 @@ def test_the_window_is_swept_by_clicking(aligned, tmp_path):
     assert tool.preview is not None  # all photos show it while the mouse still moves
     assert not any(pane.grab().isNull() for pane in mv.panes.values())
     mouse(mv.panes["right"], "release", end)
-    assert mv.status.text() == "" and win.model.part_name(0) == "part_0_sweep"
+    assert "size of its base" in mv.status.text()  # most of it is inside the body, so its edges cannot be seen
+    assert win.model.part_name(0) == "part_0_sweep"
     size = np.ptp(win.model.part_mesh(0).vertices, axis=0)
     assert size == pytest.approx([88, 88, 47 * 1.1], rel=0.03)
     win.model.save(tmp_path / "photos" / "window.json")
@@ -245,7 +247,7 @@ def test_enter_takes_the_sweep_from_common_points(aligned):
     for p in ((-40, 420, 0), (40, 420, 0), (0, 460, 0)):
         click(mv, "front", spot("front", *p))
     key(mv, Qt.Key.Key_Return)
-    assert mv.status.text() == ""
+    assert len(win.model.results) == 1
     assert np.ptp(win.model.part_mesh(0).vertices[:, 2]) == pytest.approx(50 * 1.1, rel=0.05)
 
 
@@ -258,3 +260,81 @@ def test_a_photo_with_a_base_is_not_replaced(aligned):
     assert "not replaced" in mv.status.text()
     mv.modes.button(ADJUST).click()
     assert mv.tools[ADJUST].part == 0
+
+
+# --- following the edges, as in the main window ------------------------------
+
+
+def body_radius(height):
+    r, h = np.array(HULL[::-1], float).T
+    return np.interp(height, h, r)
+
+
+def sweep_body(mv, start, end, view="front", steps=8):
+    """The rocket's body from a circle around it, seen nearly flat in the front photo."""
+    r = body_radius(start)
+    for p in ((-r, start), (r, start), (0, start - 12)):
+        click(mv, "front", spot("front", *p, 0))
+    a, b = np.array(spot(view, 0, start, 0)), np.array(spot(view, 0, end, 0))
+    drag(mv.panes[view], *(a + (b - a) * t for t in np.linspace(0, 1, steps)))
+
+
+def radii_of(result, heights):
+    """Left to right and front to back, in the units of the sample rocket."""
+    rings = result.rings() / 1.1  # the front photo's pixels per unit
+    y = rings[..., 1].mean(axis=1)
+    y, order = y - y.min(), np.argsort(y)
+    return [np.interp(heights, y[order], np.ptp(rings[..., k], axis=1)[order] / 2) for k in (0, 2)]
+
+
+@pytest.mark.parametrize("start, end, view", [(130, 650, "front"), (640, 130, "front"), (130, 650, "right")])
+def test_a_body_that_gets_wider_and_narrower_is_followed(aligned, start, end, view):
+    """From 63 to 98 to 38, past fins that are as bright as the body, and with no common point on the base."""
+    win, mv = aligned
+    sweep_body(mv, start, end, view)
+    assert mv.status.text() == "" and len(win.model.results) == 1
+    heights = np.array([150, 230, 300, 340, 440, 500, 560, 600])
+    for radii in radii_of(win.model.results[0], heights - min(start, end)):
+        assert np.abs(radii - body_radius(heights)).max() < 6
+
+
+def test_following_can_be_switched_off(aligned):
+    win, mv = aligned
+    mv.tools[SWEEP].follow.setChecked(False)
+    sweep_body(mv, 130, 650)
+    assert mv.status.text() == ""
+    assert np.ptp(radii_of(win.model.results[0], np.array([20, 200, 500]))[0]) < 0.5
+
+
+def test_the_line_of_a_followed_body_is_corrected_not_its_base(aligned, tmp_path):
+    win, mv = aligned
+    sweep_body(mv, 130, 650)
+    model, base = win.model, [list(p) for p in win.model.specs[0].base["points"]]
+    alignment = model.multiview.align()
+    line = editable_outline(alignment, model.specs[0], model.results[0], "front")
+    assert len(line) > 6 and not is_circle(model.specs[0], "front")
+    wider = with_outline(model.specs[0], "front", (line - line.mean(axis=0)) * [1.2, 1.0] + line.mean(axis=0))
+    assert wider.base["points"] == base
+    grown = np.ptp(model.build(wider).rings()[..., 0]) / np.ptp(model.results[0].rings()[..., 0])
+    assert grown == pytest.approx(1.2, rel=0.02)
+    plain = without_corrections(model.specs[0])
+    assert editable_outline(alignment, plain, model.build(plain), "front").tolist() == base
+    model.save(tmp_path / "photos" / "body.json")
+    again = Model()
+    again.load(tmp_path / "photos" / "body.json")
+    assert np.allclose(again.results[0].rings(), model.results[0].rings())
+
+
+def test_fitting_finds_a_followed_body_whose_depth_is_not_known(aligned):
+    win, mv = aligned
+    sweep_body(mv, 130, 650)  # in the front photo, and no common point is on its base
+    assert not win.model.results[0].measured
+    mv.modes.button(ADJUST).click()
+    mv.tools[ADJUST].fit([0])
+    assert set(win.model.specs[0].outlines) >= {"front", "right", "left"}
+    result = win.model.results[0]
+    middle = win.model.multiview.align().project("right", result.centers)[:, 0].mean()
+    assert result.measured and middle == pytest.approx(spot("right", 0, 0, 0)[0], abs=4)
+    heights = np.array([150, 230, 300, 340, 440, 500, 560, 600])
+    for radii in radii_of(result, heights - 130):
+        assert np.abs(radii - body_radius(heights)).max() < 8

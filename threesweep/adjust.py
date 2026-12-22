@@ -15,11 +15,17 @@ def own_view(spec):
     return spec.base["view"] if spec.kind == "mv_sweep" else "front"
 
 
+def shows_base(spec, view):
+    """The base is what can be corrected in this photo. If the part was also swept
+    here along the edges, it is the line around the whole part instead."""
+    return spec.kind == "mv_sweep" and view == spec.base["view"] and not spec.outlines.get(view)
+
+
 def editable_outline(alignment, spec, result, view):
     """Points (pixels) whose moving changes the part in this photo, or None."""
     if view not in alignment.cameras or spec.kind == "mv_plate":
         return None  # the corners of a flat part are common points; those are moved instead
-    if spec.kind == "mv_sweep" and view == spec.base["view"]:
+    if shows_base(spec, view):
         return np.array(spec.base["points"], dtype=float)
     if spec.kind in OUTLINE_KINDS and view == "front":
         return np.array(spec.section, dtype=float)
@@ -33,7 +39,7 @@ def editable_outline(alignment, spec, result, view):
 
 def is_circle(spec, view):
     """The outline in this photo is a circle given by 3 points, not a polygon."""
-    return spec.kind == "mv_sweep" and view == spec.base["view"] and spec.base["tool"] == "circle"
+    return shows_base(spec, view) and spec.base["tool"] == "circle"
 
 
 def drawn_line(spec, view, points):
@@ -43,11 +49,16 @@ def drawn_line(spec, view, points):
 def with_outline(spec, view, points):
     """The part with a corrected outline in one photo."""
     points = [[float(x), float(y)] for x, y in points]
-    if spec.kind == "mv_sweep" and view == spec.base["view"]:
+    if shows_base(spec, view):
         return replace(spec, base={**spec.base, "points": points})
     if spec.kind in OUTLINE_KINDS and view == "front":
         return replace(spec, section=points)
     return replace(spec, outlines={**spec.outlines, view: points})
+
+
+def followed(spec, outline):
+    """A swept part with the outline that the edges gave it in the photo it was swept in."""
+    return replace(spec, outlines={**spec.outlines, spec.sweep["view"]: np.asarray(outline, dtype=float).tolist()})
 
 
 def without_corrections(spec):
@@ -99,7 +110,8 @@ def fit_part(alignment, spec, result, edge_maps):
             continue  # seen from its end, or a tube like a handle
         if view == own or view in made_from or view not in alignment.cameras or spec.kind == "mv_plate":
             continue
-        if spec.kind == "mv_sweep" and ACROSS[view][0] != ACROSS[own][0]:
+        # Where a part lies in the photos from the side is only known if it was measured; else it is looked for.
+        if spec.kind == "mv_sweep" and ACROSS[view][0] != ACROSS[own][0] and result.measured:
             outline = follow_edges(alignment, result, view, edge_map, bent, ends=view != spec.sweep["view"],
                                    line=spec.sweep["line"] if view == spec.sweep["view"] else None)
         else:

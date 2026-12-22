@@ -91,6 +91,26 @@ class SweepResult:
         return float(np.linalg.norm(np.diff(self.centers, axis=0), axis=1).sum())
 
 
+def fit_slice(edge_map, center, normal, w_pos, w_neg, max_change, slack=0.0):
+    """One step of the sweep, also used with several photos (refine.py): how much
+    larger a slice has to be than the one before it, and how far it has to move
+    along `normal`, to touch the edges. Also the distances of the hits, or None.
+
+    w_pos, w_neg: the previous slice's extent on both sides of `center`, in pixels."""
+    m = max_change
+    h_pos = edge_map.cast_ray(center, normal, (1 - m) * w_pos - slack, (1 + m) * w_pos + slack, expected=w_pos)
+    h_neg = edge_map.cast_ray(center, -normal, (1 - m) * w_neg - slack, (1 + m) * w_neg + slack, expected=w_neg)
+    factor, shift = 1.0, 0.0
+    if h_pos is not None and h_neg is not None:
+        factor = (h_pos + h_neg) / (w_pos + w_neg)
+        shift = h_pos - factor * w_pos
+    elif h_pos is not None:
+        factor = h_pos / w_pos
+    elif h_neg is not None:
+        factor = h_neg / w_neg
+    return factor, shift, h_pos, h_neg
+
+
 def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
     """Build one part from the three sweeps. All inputs are image pixel coordinates."""
     options = options or SweepOptions()
@@ -162,18 +182,8 @@ def build_primitive(kind, s1, s2, s3, axis_stroke, edge_map=None, options=None):
             ring = profile.shape * scale
             side = (ring[:, 0:1] * u[:2] + ring[:, 1:2] * v[:2]) @ n2
             w_pos, w_neg = max(side.max(), 1.0), max(-side.min(), 1.0)
-            m = options.max_change
             c_img, n_img = to_image(cxy), to_image(n2)
-            h_pos = edge_map.cast_ray(c_img, n_img, (1 - m) * w_pos, (1 + m) * w_pos, expected=w_pos)
-            h_neg = edge_map.cast_ray(c_img, -n_img, (1 - m) * w_neg, (1 + m) * w_neg, expected=w_neg)
-            factor, shift = 1.0, 0.0
-            if h_pos is not None and h_neg is not None:
-                factor = (h_pos + h_neg) / (w_pos + w_neg)
-                shift = h_pos - factor * w_pos
-            elif h_pos is not None:
-                factor = h_pos / w_pos
-            elif h_neg is not None:
-                factor = h_neg / w_neg
+            factor, shift, h_pos, h_neg = fit_slice(edge_map, c_img, n_img, w_pos, w_neg, options.max_change)
             if h_pos is not None:
                 hits.append(c_img + h_pos * n_img)
             if h_neg is not None:

@@ -13,11 +13,11 @@ from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QColor, QPen, QPolygonF
 from PyQt6.QtWidgets import QPushButton
 
-from .adjust import drawn_line, editable_outline, fit_part, place_photos, with_outline, without_corrections
+from .adjust import drawn_line, editable_outline, fit_part, followed, place_photos, with_outline, without_corrections
 from .basesweep import build_base_sweep, sweep_from_points
 from .geometry import normalize, perp
 from .model import PartSpec
-from .multiview import change
+from .multiview import change, fit_base_sweep
 from .refine import follow_edges, part_pixels
 from .shapes import base_outline, ellipse_outline, freehand_points, guess_shape
 from .theme import SELECTED, STROKES
@@ -77,6 +77,9 @@ class SweepTool(Tool):
     SWEEP_STEP = ("The base is ready; its white points can be dragged. Now sweep it: in a photo from another side, drag from "
                   "one end of the part to the other. If the base is the part's top, drag down along the part.")
 
+    NO_EDGES = ("No clear edges were found along the sweep, so the part has the size of its base everywhere. Drag its lines in "
+                "step 3, or undo and sweep it in another photo.")
+
     def __init__(self, window):
         super().__init__(window)
         self.box = Section("Draw the base with")
@@ -94,6 +97,7 @@ class SweepTool(Tool):
         self.box.row(self.smaller, self.larger)
         self.follow = Check("Follow the edges", tip="On: the part gets thinner and thicker as in the photo it is swept in.\n"
                             "Off: it keeps the size of its base.")
+        self.follow.setChecked(True)  # as in the main window
         self.box.addWidget(self.follow)
         self.reset()
 
@@ -160,7 +164,7 @@ class SweepTool(Tool):
         if self.base:
             if pane.view == self.view:
                 d = np.linalg.norm(np.array(self.base["points"]) - p, axis=1) * pane.zoom
-                if d.min() <= GRAB:
+                if d.min() <= min(GRAB, np.linalg.norm(self.middle() - p) * pane.zoom):
                     self.moving = int(np.argmin(d))
                     return
             self.drag = (pane.view, p, p)
@@ -183,6 +187,14 @@ class SweepTool(Tool):
                 self.finish_base(self.points)
         self.repaint()
 
+    def middle(self):
+        """Of the base. In a small or flat one the points are close to it, but a drag from here is a sweep."""
+        try:
+            outline = base_outline(self.base)[0]
+        except ValueError:  # its points were dragged onto one line
+            outline = np.array(self.base["points"])
+        return 0.5 * (outline.min(axis=0) + outline.max(axis=0))
+
     def move(self, pane, p):
         self.hover = (pane.view, p)
         if self.drawing and pane.view == self.view:
@@ -193,7 +205,7 @@ class SweepTool(Tool):
         elif self.drag:
             self.drag = (*self.drag[:2], p)
             try:
-                self.preview = build_base_sweep(self.win.alignment, self.base, self.sweep())
+                self.preview = self.build(self.sweep())[1]
                 self.say("")
             except ValueError as err:
                 self.preview = None
@@ -251,24 +263,29 @@ class SweepTool(Tool):
         self.say("")
         self.win.show_hint()
 
-    def create(self, sweep):
-        nowhere = [0.0, 0.0]
+    def build(self, sweep):
+        """(part, its shape, False if it should follow the edges but there are none)."""
+        alignment, view, nowhere = self.win.alignment, sweep["view"], [0.0, 0.0]
         spec = PartSpec("mv_sweep", nowhere, list(nowhere), list(nowhere), base=copy.deepcopy(self.base), sweep=sweep)
+        result = build_base_sweep(alignment, self.base, sweep)
+        if not self.follow.isChecked():
+            return spec, result, True
+        edges = self.win.edge_map(view)
+        outline = None if edges is None else follow_edges(alignment, result, view, edges, line=sweep["line"])
+        if outline is None:
+            return spec, result, False
+        spec = followed(spec, outline)
+        return spec, fit_base_sweep(alignment, result, spec), True
+
+    def create(self, sweep):
         try:
-            result = self.model.build(spec)
-            if self.follow.isChecked():
-                edges = self.win.edge_map(sweep["view"])
-                outline = None
-                if edges is not None:
-                    outline = follow_edges(self.win.alignment, result, sweep["view"], edges, line=sweep["line"])
-                if outline is not None:
-                    spec = with_outline(spec, sweep["view"], outline)
+            spec, _, clear = self.build(sweep)
             self.model.add_part(spec)
         except ValueError as err:  # the base stays, for another try
             self.say(str(err))
             return
         self.reset()
-        self.say("")
+        self.say("" if clear else self.NO_EDGES)
         self.win.show_hint()
         self.win.part_added()
 

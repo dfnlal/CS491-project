@@ -283,9 +283,13 @@ class MultiView:
         if spec.kind == "mv_plate":
             return build_plate(alignment, spec.corners, spec.thickness)
         if spec.kind == "mv_sweep":
-            part = build_base_sweep(alignment, spec.base, spec.sweep)
-            return fit_outlines(alignment, part, spec.outlines, own=spec.base["view"], bent=True)
+            return fit_base_sweep(alignment, build_base_sweep(alignment, spec.base, spec.sweep), spec)
         return build_body(alignment, spec.outlines, spec.kind)
+
+
+def fit_base_sweep(alignment, part, spec):
+    """A swept base with the outlines that were found or drawn for it."""
+    return fit_outlines(alignment, part, spec.outlines, own=spec.base["view"], bent=True, swept_in=spec.sweep["view"])
 
 
 def _side_by_side(moving, fixed, size):

@@ -7,7 +7,8 @@ The drag that sweeps it says which of the two cases it is:
   - in the photo of the base, or downward in any: the base is a top or an end
     seen at a slant, as in the main window, and the part grows along the drag.
     How deep the base is comes from the common points on it; without them it is
-    taken to be as deep as it is wide.
+    taken to be as deep as it is wide. Where it is comes from them too, or from
+    the drag if that is in a photo from another side.
 The result is in world space, so all other photos show it at once.
 """
 
@@ -108,6 +109,8 @@ def _along(alignment, base, sweep, poly, sharp, ends):
     width, open_ = np.ptp(across), max(float(np.ptp(along)), 1e-3)
     pids = points_on(alignment, h, poly)
     depths = np.array([alignment.points[i][k] for i in pids])
+    if not len(depths) and ACROSS[sweep["view"]][0] == k:
+        depths = np.array([ends[:, 0].mean()])  # the drag was made on the part, in a photo that shows this
     if not len(depths) and k == 0:
         raise ValueError("Mark a common point on this part first, so that its place from left to right is known.")
     deep = float(np.ptp(depths)) if len(depths) > 1 and np.ptp(depths) > 0.25 * width else width
