@@ -98,6 +98,14 @@ Soldaki seçenekler (makaledeki kısıtlar). Seçili parça yokken bundan sonra 
 | Flip depth | Parça kameraya doğru değil de ters yöne eğik çıktıysa diğer çözümü seçer |
 | Show edges / Sensitivity | Bulunan kenarları gösterir, hassasiyeti ayarlar |
 
+### Desenli nesneler ve kalabalık arka plan
+
+Arka plan düz değilse ya da nesnenin üzerinde desen varsa, eksen çizilirken parçanın kendi dış hattı
+fotoğrafta aranır ve kenarlar bu hatta oturur. Ayrıca bir şeye basmak gerekmez. Nesne seçimi modeli
+yüklüyse o kullanılır, yüklü değilse renklere bakılır (GrabCut). Bulunan hat parçayla birlikte proje
+dosyasına kaydedilir. Gövde ile kulp ayrı parçalar olarak çizilmelidir. Bir parça yanlış hattı izlerse
+**Edges in the photo** altındaki **Find the part's outline** seçeneğini kapatıp parçayı yeniden çiz.
+
 ### Nesne seçimi (AI)
 
 İlk kullanımdan önce model dosyalarını bir kez indir (yaklaşık 145 MB):
@@ -233,7 +241,9 @@ işaretler kırmızı olur; işareti sürükleyerek düzelt. Düğme gibi çık�
 
 Sonra parçayı tara: **başka bir yandan çekilmiş** fotoğrafta parçanın bir ucundan öbür ucuna sürükle (ör. tabanı önden,
 uzunluğu yandan). Taban parçanın yukarıdan eğik görünen üst yüzüyse, aynı fotoğrafta aşağı doğru sürükle. Tarama bütün
-fotoğraflarda aynı anda görünür. **Follow the edges** açıksa kalınlık, sürüklediğin fotoğraftaki kenarları izler.
+fotoğraflarda aynı anda görünür. Kalınlık, **One photo** sayfasındaki gibi dilim dilim, sürüklediğin fotoğraftaki kenarları
+izler; daralan ve genişleyen gövdeler de böyle taranır. Net kenar yoksa parça tabanının boyutunda kalır ve bu yazıyla
+bildirilir. Her yerde aynı kalınlıkta bir parça için **Follow the edges**'i kapat.
 
 **3. Fit and correct.** **Fit all parts**, taranmış parçaların kenarlarını diğer fotoğraflarda arar; derinlikleri ve her
 yüzün dokusu buradan gelir. Net kenar bulunamayan yerler yazıyla bildirilir. Elle düzeltmek için parçayı fotoğrafta tıkla, sonra:

@@ -8,6 +8,7 @@ The model files are not in the repository; get them with
     python tools/download_models.py
 """
 
+import threading
 from pathlib import Path
 
 import cv2
@@ -74,8 +75,13 @@ class MobileSam:
         self.decoder = ort.InferenceSession(str(decoder), providers=["CPUExecutionProvider"])
         self._image = None
         self._embedding = None
+        self._lock = threading.Lock()
 
     def encode(self, image_bgr):
+        with self._lock:  # a click and the part guide can ask at the same time
+            return self._encode(image_bgr)
+
+    def _encode(self, image_bgr):
         if self._image is image_bgr:
             return self._embedding
         h, w = scaled_size(*image_bgr.shape[:2])

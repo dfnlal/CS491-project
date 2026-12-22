@@ -45,6 +45,7 @@ from .files import parts_in_file, work_state
 from .freeform import placed_outline
 from .history import History
 from .outline import OUTLINE_KINDS
+from .part_guide import PartGuide
 from .picking import part_at
 from .section_editor import edit_section
 from .shortcuts import Keys, ShortcutsDialog, key_name
@@ -315,6 +316,7 @@ class Canvas(PinchZoom, QWidget):
             if self.win.draft_press(p, shift=shift):
                 return
         if self.state == IDLE:
+            self.win.guide.begin()
             self.s1, self.s2 = p, p.copy()
             self.set_state(PROFILE)
         elif self.state == MINOR:
@@ -344,6 +346,7 @@ class Canvas(PinchZoom, QWidget):
             self.s3 = p
         elif self.state == SWEEP and np.linalg.norm(p - self.axis[-1]) >= 2.0:
             self.axis.append(p)
+            self.win.guide.follow(self.current_spec())
             self.update_preview()
         elif self.win.mode == MODE_DRAFT and self.state == IDLE:
             self.win.draft_move(p)
@@ -355,6 +358,8 @@ class Canvas(PinchZoom, QWidget):
             return
         if event.button() != Qt.MouseButton.LeftButton:
             return
+        if self.state == SWEEP:
+            self.win.guide.finish(self.current_spec())
         if self.state == PROFILE:
             if np.linalg.norm(self.s2 - self.s1) < 4:
                 self.win.select_part(part_at(self.model.results, self.s1, 4 / self.zoom))
@@ -727,6 +732,7 @@ class MainWindow(QMainWindow):
         self._fitting_id = None
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(1)
+        self.guide = PartGuide(self)
         self.keys = Keys(self)
         self.strip = StepStrip()
         self.hint_label = self.strip.text
@@ -835,6 +841,12 @@ class MainWindow(QMainWindow):
         self.edges_box = Check("Show edges", "E", "The edges that the parts snap to.")
         self.edges_box.toggled.connect(self.toggle_edges)
         self.edges_section.addWidget(self.edges_box)
+        self.guide_box = Check("Find the part's outline", tip="While you drag the axis, the part is looked for in the photo, and its sides follow\n"
+                               "its outline instead of a pattern on it or things behind it.\n"
+                               "Turn off if a part follows the wrong outline, and draw it again.")
+        self.guide_box.setChecked(True)
+        self.guide_box.toggled.connect(lambda on: setattr(self.guide, "on", on))
+        self.edges_section.addWidget(self.guide_box)
         self.edges_section.addWidget(note("Sensitivity"))
         self.sens_slider = QSlider(Qt.Orientation.Horizontal)
         self.sens_slider.setRange(3, 30)
@@ -1823,6 +1835,7 @@ class MainWindow(QMainWindow):
             **self.shown_options(),
             "straight_axis": self.straight_box.isChecked() or self.keys.shift,
             "section": [list(p) for p in self.section] if self.kind() == "free" else [],
+            "region": self.guide.region,
         }
 
     def show_hint(self, hint):

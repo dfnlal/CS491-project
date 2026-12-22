@@ -23,7 +23,7 @@ from scipy.ndimage import gaussian_filter1d, median_filter
 from .freeform import polygon_area
 from .geometry import normalize, rotation_between
 from .outline import _widths, clean_outline
-from .sweep import SweepResult
+from .sweep import SweepOptions, SweepResult, fit_slice
 
 VIEWS = ("front", "right", "back", "left")
 # Which world axis runs left-right in a photo, and in which direction.
@@ -201,13 +201,16 @@ def _stretch_all(result, k, lo, hi):
     result.stretch[:, k] *= f
 
 
-def fit_outlines(alignment, result, outlines, own="front", bent=False):
+def fit_outlines(alignment, result, outlines, own="front", bent=False, swept_in=None):
     """The part with each slice filling the outlines drawn around it.
 
     own: the photo the part was swept in. Of two opposite photos that one, or
     else the first, decides the shape; the other only places the texture. If the
     own photo shows a part from its end, its height there counts too, and the
-    others only say how it changes along the part."""
+    others only say how it changes along the part.
+
+    swept_in: the photo a base was swept in. Its outline says how the size changes
+    along the part, also in the directions that no outline shows."""
     polys = {v: outline_world(alignment, v, outlines[v], bent) for v in VIEWS if outlines.get(v) and v in alignment.cameras}
     out = FittedSweep.of(result)
     polys = {v: p for v, p in polys.items() if _near(out, v, p)}
@@ -227,17 +230,17 @@ def fit_outlines(alignment, result, outlines, own="front", bent=False):
             if view == own:
                 _stretch_all(out, 1, poly[:, 1].min(), poly[:, 1].max())
     else:
-        _fit_slices(out, axis, polys, deciding, own)
+        _fit_slices(out, axis, polys, deciding, own, swept_in)
     for view, poly in polys.items():
         out.drawn[view] = [_remap(out, axis, view, poly), *(s for s in out.drawn.get(view, []) if isinstance(s, Slant))]
     out.profile.center = out.centers[0].copy()
-    out.measured = result.measured or any(ACROSS[v][0] == 2 for v in polys) or bent
+    out.measured = result.measured or any(ACROSS[v][0] != ACROSS[own][0] for v in polys)
     if out.kind == "circle" and np.ptp(out.stretch[:, [k for k in range(3) if k != axis]], axis=1).max() > 0.05:
         out.profile.kind = "free"  # oval by now
     return out
 
 
-def _fit_slices(out, axis, polys, deciding, own):
+def _fit_slices(out, axis, polys, deciding, own, swept_in):
     ratio, done = None, set()
     for h, view in deciding.items():
         poly = polys[view]
@@ -262,6 +265,8 @@ def _fit_slices(out, axis, polys, deciding, own):
         done.add(across)
         if axis != 1 or view == own or ACROSS[own][0] == h:
             out.centers[:, axis] = to_at
+            ratio = factor
+        elif view == swept_in:
             ratio = factor
     # A round part that gets thinner does so in all directions.
     other = next(k for k in range(3) if k != axis and k not in done) if len(done) < 2 else None
@@ -487,6 +492,41 @@ def trace(edge_map, middle, half, direction, straight=False, reach=0.12, least=0
     return simplify(np.concatenate([sides[0], sides[1][::-1]]), 0.02 if straight else 0.008)
 
 
+def walk(edge_map, middle, half, direction, straight=False, least=0.5):
+    """Outline around slices, found like in the main window: from the first slice on,
+    each one is looked for around the size and place of the one before it. So the
+    part may get much thinner or thicker along the way, which `trace` cannot follow.
+    None if fewer of the slices than `least` (a share) touch an edge."""
+    size, offset, missed = max(float(half[0]), 1.0), 0.0, 0
+    sizes, offsets, seen, edge_map = [], [], [], edge_map.in_color()
+    for i, (center, expected) in enumerate(zip(middle, half)):
+        size = max(size * expected / half[max(i - 1, 0)], 1.0)
+        at = center + offset * direction
+        # The longer no edge was seen, the further off the size may be. The base was
+        # drawn by hand, so the first slice may be off a little more too.
+        change = min(SweepOptions.max_change + 0.02 * missed, 0.4)
+        factor, shift, *hits = fit_slice(edge_map, at, direction, size, size, change, 4.0 * (i == 0))
+        size, offset = max(size * factor, 1.0), offset + shift
+        seen.append(any(h is not None for h in hits))
+        missed = 0 if seen[-1] else missed + 1
+        sizes.append(size)
+        offsets.append(offset)
+    if np.mean(seen) < least:
+        return None
+    k, lines = np.arange(len(half)), []
+    for values in (sizes, offsets):
+        values = np.interp(k, k[seen], np.array(values)[seen])  # even from one edge to the next where there is none
+        if straight:
+            lines.append(np.polyval(np.polyfit(k, values, 1), k))
+        elif len(k) >= 5:
+            lines.append(gaussian_filter1d(median_filter(values, size=5, mode="nearest"), 1.5, mode="nearest"))
+        else:
+            lines.append(values)
+    size, offset = np.maximum(lines[0], 1.0), lines[1]
+    sides = [middle + (offset + sign * size)[:, None] * direction for sign in (-1.0, 1.0)]
+    return simplify(np.concatenate([sides[0], sides[1][::-1]]), 0.02 if straight else 0.008)
+
+
 def steepest(edge_map, middle, half, direction, reach):
     """Where the brightness changes the most near the expected ends, for photos with
     too little contrast for the edge map. nan where there is hardly any change."""
@@ -501,7 +541,7 @@ def steepest(edge_map, middle, half, direction, reach):
 
 def follow_edges(alignment, result, view, edge_map, bent=True, ends=False, line=None):
     """Outline of a swept part in a photo that shows its length: every slice keeps
-    its place and gets the size that the edges on both sides of it give.
+    its place and gets the size that the edges on both sides of it give (see `walk`).
 
     ends: also look for both ends, in another photo than the one they were drawn in.
     line: the sweep, if it was drawn in this photo; it most likely lies on the part."""
@@ -533,4 +573,9 @@ def follow_edges(alignment, result, view, edge_map, bent=True, ends=False, line=
                                             0.09, 0.3, outermost=True)
         if score > CLEAR:
             middle[:, 0] = found[0, 0] + (middle[:, 0] - at) * float(np.median(size)) / long
-    return trace(edge_map, middle, half, direction, straight=result.profile.corners, reach=0.2, least=0.5)
+    corners = result.profile.corners
+    if line is None:  # what another photo shows; the size is known from the one the part was swept in
+        found = trace(edge_map, middle, half, direction, straight=corners, reach=0.2, least=0.5)
+        return walk(edge_map, middle, half, direction, corners) if found is None else found
+    found = walk(edge_map, middle, half, direction, corners)
+    return trace(edge_map, middle, half, direction, straight=corners, reach=0.2, least=0.5) if found is None else found
